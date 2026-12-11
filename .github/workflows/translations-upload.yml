@@ -13,6 +13,8 @@ concurrency:
 jobs:
   extract_translations:
     name: Extract and upload translations
+    # Upstream only: needs Documenso's Crowdin project and secrets.
+    if: github.repository == 'documenso/documenso'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: Translations

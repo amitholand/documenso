@@ -14,7 +14,9 @@ concurrency:
 jobs:
   build_app:
     name: Build App
-    runs-on: ubuntu-latest
+    # ubuntu-latest is now Ubuntu 26.04, which Playwright 1.56 (installed by
+    # npm ci through @playwright/browser-chromium) does not support yet.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - name: Checkout

@@ -12,6 +12,9 @@ concurrency:
 jobs:
   e2e_tests:
     name: 'E2E Tests'
+    # Upstream only: warp-ubuntu-2204-x64-8x is a paid WarpBuild runner that
+    # this fork does not have, so the job would sit in the queue forever.
+    if: github.repository == 'documenso/documenso'
     timeout-minutes: 60
     runs-on: warp-ubuntu-2204-x64-8x
     steps:
