@@ -10,7 +10,8 @@ on:
 jobs:
   analyze:
     name: Analyze
-    runs-on: ubuntu-latest
+    # See ci.yml: npm ci fails on ubuntu-latest (Ubuntu 26.04) with Playwright 1.56.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       actions: read
