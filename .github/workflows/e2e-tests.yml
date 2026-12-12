@@ -106,7 +106,7 @@ jobs:
   # Single required check for branch protection; shard jobs come and go as the matrix changes.
   e2e_tests_result:
     name: 'E2E Tests'
-    if: always()
+    if: always() && github.repository == 'documenso/documenso'
     needs: e2e_tests
     runs-on: ubuntu-latest
     steps:
