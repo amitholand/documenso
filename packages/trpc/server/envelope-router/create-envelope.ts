@@ -164,6 +164,11 @@ const fetchUploadedFiles = async ({
 };
 
 const deleteTemporaryUploads = async (keys: string[]) => {
+  // Nothing was uploaded to object storage, which is also the case when it is not configured.
+  if (keys.length === 0) {
+    return;
+  }
+
   const storage = getStorageProvider();
 
   await Promise.all(
