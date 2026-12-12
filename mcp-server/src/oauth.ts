@@ -216,6 +216,9 @@ export const createOAuth = ({ publicUrl, mcpPath, sealer, verifyDocumensoToken }
           <button type="submit">Connect</button>
         </form>`,
       }),
+      // Chrome applies form-action to the redirect after the POST, so the
+      // client's callback origin must be allowed or the hand-off is blocked.
+      new URL(validated.redirectUri).origin,
     );
   };
 
@@ -393,12 +396,12 @@ const sendJson = (res: ServerResponse, status: number, payload: unknown) => {
   res.end(JSON.stringify(payload));
 };
 
-const sendHtml = (res: ServerResponse, status: number, html: string) => {
+const sendHtml = (res: ServerResponse, status: number, html: string, formActionOrigin?: string) => {
   res.writeHead(status, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Frame-Options': 'DENY',
-    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+    'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'${formActionOrigin ? ` ${formActionOrigin}` : ''}`,
     'Referrer-Policy': 'no-referrer',
   });
   res.end(html);
