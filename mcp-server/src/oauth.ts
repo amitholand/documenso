@@ -396,7 +396,7 @@ const sendJson = (res: ServerResponse, status: number, payload: unknown) => {
   res.end(JSON.stringify(payload));
 };
 
-const sendHtml = (res: ServerResponse, status: number, html: string, formActionOrigin?: string) => {
+export const sendHtml = (res: ServerResponse, status: number, html: string, formActionOrigin?: string) => {
   res.writeHead(status, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -407,12 +407,12 @@ const sendHtml = (res: ServerResponse, status: number, html: string, formActionO
   res.end(html);
 };
 
-const escapeHtml = (value: string) =>
+export const escapeHtml = (value: string) =>
   value.replace(/[&<>"']/g, (char) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] ?? char,
   );
 
-const renderPage = ({ title, message, form = '' }: { title: string; message: string; form?: string }) => `<!DOCTYPE html>
+export const renderPage = ({ title, message, form = '' }: { title: string; message: string; form?: string }) => `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title>
 <style>

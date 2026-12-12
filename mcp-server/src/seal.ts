@@ -5,7 +5,7 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:cr
  * refresh token) is an AES-256-GCM sealed JSON payload. The purpose is bound as
  * additional data, so a code can never be replayed as an access token.
  */
-export type SealPurpose = 'client' | 'code' | 'access' | 'refresh';
+export type SealPurpose = 'client' | 'code' | 'access' | 'refresh' | 'upload';
 
 type Sealed<T> = T & { exp?: number };
 

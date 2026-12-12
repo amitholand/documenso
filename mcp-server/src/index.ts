@@ -8,6 +8,7 @@ import { z } from 'zod';
 
 import { createOAuth } from './oauth.js';
 import { createSealer } from './seal.js';
+import { createUploads, MAX_UPLOAD_BYTES } from './upload.js';
 
 const PORT = Number(process.env.PORT ?? 3333);
 const DOCUMENSO_URL = (process.env.DOCUMENSO_URL ?? 'http://localhost:3000').replace(/\/$/, '');
@@ -34,12 +35,23 @@ const verifyDocumensoToken = async (token: string) => {
   return response.ok;
 };
 
-const oauth = createOAuth({
-  publicUrl: PUBLIC_URL,
-  mcpPath: MCP_PATH,
-  sealer: createSealer(MCP_SECRET),
-  verifyDocumensoToken,
-});
+const sealer = createSealer(MCP_SECRET);
+
+const oauth = createOAuth({ publicUrl: PUBLIC_URL, mcpPath: MCP_PATH, sealer, verifyDocumensoToken });
+
+const uploads = createUploads({ apiBase: API_BASE, publicUrl: PUBLIC_URL, mcpPath: MCP_PATH, sealer });
+
+const recipientsSchema = z
+  .array(
+    z.object({
+      email: z.string().email(),
+      name: z.string().max(255).optional(),
+      role: z.enum(['SIGNER', 'APPROVER', 'VIEWER', 'CC', 'ASSISTANT']).optional().describe('Default SIGNER'),
+    }),
+  )
+  .min(1)
+  .max(20)
+  .describe('In tag order: the first recipient is r1 in the PDF tags, the second r2, and so on.');
 
 const main = () => {
   const httpServer = createServer((req, res) => {
@@ -66,6 +78,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
   }
 
   if (await oauth.handle(req, res, url)) {
+    return;
+  }
+
+  if (await uploads.handle(req, res, url)) {
     return;
   }
 
@@ -318,6 +334,80 @@ const buildServer = (token: string) => {
   );
 
   server.registerTool(
+    'create_upload_link',
+    {
+      title: 'Create upload link for a new document',
+      description:
+        'Preferred way to start a NEW document from the user\'s own PDF. Returns a link (valid 30 minutes, single use) where the user uploads the PDF; it becomes a DRAFT, nothing is sent. Signature and other boxes are placed by tags written in the PDF: {{SIGNATURE, r1}}, {{DATE, r1}}, {{NAME, r2}}, {{INITIALS, r1}}, {{TEXT, r2}}, {{CHECKBOX, r1}}, {{EMAIL, r1}}; r1 is recipients[0], r2 is recipients[1]. Give the user the link, wait until they say it is uploaded, then call get_upload_result.',
+      inputSchema: {
+        title: z.string().min(1).max(255),
+        recipients: recipientsSchema,
+        subject: z.string().max(254).optional().describe('Email subject used later when sending'),
+        message: z.string().max(5000).optional().describe('Email message used later when sending'),
+      },
+    },
+    async (args) => {
+      const link = uploads.createUploadLink({ documensoToken: token, ...args });
+
+      return jsonResult({
+        ...link,
+        next: 'Show the url to the user. After they upload, call get_upload_result with uploadId.',
+      });
+    },
+  );
+
+  server.registerTool(
+    'get_upload_result',
+    {
+      title: 'Get upload result',
+      description:
+        'After the user uploaded through create_upload_link: returns the draft (documentId, editUrl, fields placed per recipient, warnings). Review warnings with the user before calling send_document.',
+      inputSchema: { uploadId: z.string().uuid() },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ uploadId }) => {
+      const summary = uploads.getResult(uploadId);
+
+      if (!summary) {
+        return errorText(
+          'Nothing uploaded yet for this uploadId (or the result expired after 1 hour). Ask the user to finish the upload, or look for the draft with find_documents.',
+        );
+      }
+
+      return jsonResult(summary);
+    },
+  );
+
+  server.registerTool(
+    'upload_document',
+    {
+      title: 'Upload a PDF as a new draft',
+      description: `Create a DRAFT document from PDF bytes you actually have (base64), max ~3MB. Only use this when your client gives you the real file content; never reconstruct or invent base64. Otherwise use create_upload_link. Boxes are placed from tags in the PDF such as {{SIGNATURE, r1}}; r1 is recipients[0]. Nothing is sent. Check the returned warnings, then use send_document.`,
+      inputSchema: {
+        title: z.string().min(1).max(255),
+        fileName: z.string().min(1).max(200).describe('e.g. "contract.pdf"'),
+        contentBase64: z.string().min(8).describe('The PDF file, base64-encoded'),
+        recipients: recipientsSchema,
+        subject: z.string().max(254).optional(),
+        message: z.string().max(5000).optional(),
+      },
+    },
+    async ({ contentBase64, ...rest }) => {
+      const pdf = Buffer.from(contentBase64.replace(/^data:[^,]*,/, ''), 'base64');
+
+      if (pdf.byteLength > MAX_UPLOAD_BYTES) {
+        return errorText('The PDF is too large for this tool. Use create_upload_link instead.');
+      }
+
+      try {
+        return jsonResult(await uploads.createDraft({ token, pdf, ...rest }));
+      } catch (err) {
+        return errorText(err instanceof Error ? err.message : 'Upload failed');
+      }
+    },
+  );
+
+  server.registerTool(
     'api_request',
     {
       title: 'Call any Documenso v2 endpoint',
@@ -374,6 +464,12 @@ const toToolResult = (result: { status: number; ok: boolean; text: string }): Ca
 
   return { content: [{ type: 'text', text: prettyJson(result.text) }] };
 };
+
+const jsonResult = (value: unknown): CallToolResult => ({
+  content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+});
+
+const errorText = (text: string): CallToolResult => ({ isError: true, content: [{ type: 'text', text }] });
 
 const errorResult = (status: number, text: string): CallToolResult => ({
   isError: true,
