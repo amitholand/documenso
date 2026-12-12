@@ -6,10 +6,15 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
+import { createOAuth } from './oauth.js';
+import { createSealer } from './seal.js';
+
 const PORT = Number(process.env.PORT ?? 3333);
 const DOCUMENSO_URL = (process.env.DOCUMENSO_URL ?? 'http://localhost:3000').replace(/\/$/, '');
 const MCP_PATH = process.env.MCP_PATH ?? '/mcp';
 const API_BASE = `${DOCUMENSO_URL}/api/v2`;
+const PUBLIC_URL = (process.env.PUBLIC_URL ?? `http://localhost:${PORT}`).replace(/\/$/, '');
+const MCP_SECRET = process.env.MCP_SECRET ?? '';
 
 type QueryValue = string | number | boolean | undefined;
 
@@ -20,6 +25,21 @@ type ApiRequestOptions = {
   query?: Record<string, QueryValue>;
   body?: unknown;
 };
+
+const verifyDocumensoToken = async (token: string) => {
+  const response = await fetch(buildUrl('/template', { perPage: 1 }), {
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+  });
+
+  return response.ok;
+};
+
+const oauth = createOAuth({
+  publicUrl: PUBLIC_URL,
+  mcpPath: MCP_PATH,
+  sealer: createSealer(MCP_SECRET),
+  verifyDocumensoToken,
+});
 
 const main = () => {
   const httpServer = createServer((req, res) => {
@@ -33,7 +53,7 @@ const main = () => {
   });
 
   httpServer.listen(PORT, () => {
-    console.log(`Documenso MCP listening on :${PORT}${MCP_PATH} -> ${API_BASE}`);
+    console.log(`Documenso MCP listening on ${PUBLIC_URL}${MCP_PATH} (:${PORT}) -> ${API_BASE}`);
   });
 };
 
@@ -42,6 +62,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
   if (url.pathname === `${MCP_PATH}/health`) {
     sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  if (await oauth.handle(req, res, url)) {
     return;
   }
 
@@ -57,13 +81,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     return;
   }
 
-  const token = extractToken(req.headers.authorization);
+  const token = oauth.resolveBearer(req.headers.authorization);
 
   if (!token) {
-    res.setHeader('WWW-Authenticate', 'Bearer realm="documenso"');
-    sendJson(res, 401, {
-      error: 'Send your Documenso API token as "Authorization: Bearer api_..."',
-    });
+    oauth.sendUnauthorized(res, 'Sign in to Documenso to use this connector');
     return;
   }
 
@@ -365,16 +386,6 @@ const prettyJson = (text: string) => {
   } catch {
     return text;
   }
-};
-
-const extractToken = (header: string | undefined) => {
-  if (!header) {
-    return null;
-  }
-
-  const token = header.replace(/^Bearer\s+/i, '').trim();
-
-  return token.length > 0 ? token : null;
 };
 
 const dropUndefined = <T extends Record<string, unknown>>(value: T) =>
