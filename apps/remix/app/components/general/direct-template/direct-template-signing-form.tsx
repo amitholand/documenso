@@ -10,7 +10,10 @@ import {
 } from '@documenso/lib/types/field-meta';
 import type { TSigningConsentInput } from '@documenso/lib/types/signing-consent';
 import type { TTemplate } from '@documenso/lib/types/template';
-import { isFieldUnsignedAndRequired } from '@documenso/lib/utils/advanced-fields-helpers';
+import {
+  fieldsContainUnsignedRequiredField,
+  isFieldUnsignedAndRequired,
+} from '@documenso/lib/utils/advanced-fields-helpers';
 import { sortFieldsByPosition, validateFieldsInserted } from '@documenso/lib/utils/fields';
 import { getNextDictatableRecipient } from '@documenso/lib/utils/recipient-groups';
 import type {
@@ -424,6 +427,7 @@ export const DirectTemplateSigningForm = ({
             }
             skipConsentRecording
             documentTitle={template.title}
+            isComplete={!fieldsContainUnsignedRequiredField(localFields)}
             fields={localFields}
             fieldsValidated={fieldsValidated}
             recipient={directRecipient}
