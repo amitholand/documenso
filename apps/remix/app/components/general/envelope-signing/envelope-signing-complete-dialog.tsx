@@ -3,7 +3,6 @@ import type { EmbedPopupAuthCscOptions } from '@documenso/lib/client-only/hooks/
 import { openPopupWindow, useEmbedPopupAuth } from '@documenso/lib/client-only/hooks/use-embed-popup-auth';
 import { useIsFramed } from '@documenso/lib/client-only/hooks/use-is-framed';
 import { useCurrentEnvelopeRender } from '@documenso/lib/client-only/providers/envelope-render-provider';
-import { PDF_VIEWER_CONTENT_SELECTOR } from '@documenso/lib/constants/pdf-viewer';
 import { isBase64Image } from '@documenso/lib/constants/signatures';
 import { isStampSignatureField } from '@documenso/lib/constants/signing-consent';
 import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
@@ -19,6 +18,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate, useRevalidator, useSearchParams } from 'react-router';
 
 import { useEmbedSigningContext } from '~/components/embed/embed-signing-context';
+import { scrollToSigningField } from '~/utils/scroll-to-signing-field';
 
 import { DocumentSigningCompleteDialog } from '../document-signing/document-signing-complete-dialog';
 import { useRequiredEnvelopeSigningContext } from '../document-signing/envelope-signing-provider';
@@ -41,7 +41,7 @@ export const EnvelopeSignerCompleteDialog = () => {
     envelope,
     setShowPendingFieldTooltip,
     setFieldIdToActivate,
-    recipientFieldsRemaining,
+    pendingRecipientSigningItems,
     recipientFields,
     recipient,
     nextRecipient,
@@ -167,44 +167,27 @@ export const EnvelopeSignerCompleteDialog = () => {
   };
 
   const handleOnNextFieldClick = () => {
-    const nextField = recipientFieldsRemaining[0];
+    // A group is pointed out on its first field, which is where the pending tooltip sits.
+    const nextField = pendingRecipientSigningItems[0]?.primaryField;
 
     if (!nextField) {
       setShowPendingFieldTooltip(false);
       return;
     }
 
-    const isEnvelopeItemSwitch = nextField.envelopeItemId !== currentEnvelopeItem?.id;
-
-    if (isEnvelopeItemSwitch) {
-      setCurrentEnvelopeItem(nextField.envelopeItemId);
-    }
-
     setShowPendingFieldTooltip(true);
 
-    // Checkboxes and radios need the signer to pick an option, so only highlight them.
+    // Fork: open the next field's input. Checkboxes and radios need the signer to pick an
+    // option, so only highlight them.
     if (nextField.type !== FieldType.CHECKBOX && nextField.type !== FieldType.RADIO) {
       setFieldIdToActivate(nextField.id);
     }
 
-    setTimeout(
-      () => {
-        const fieldTooltip = document.querySelector(`#field-tooltip`);
-
-        if (fieldTooltip) {
-          fieldTooltip.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        } else {
-          // Tooltip not in DOM (page virtualized away) — signal the PDF viewer
-          // to scroll to the correct page via the data attribute.
-          const pdfContent = document.querySelector(PDF_VIEWER_CONTENT_SELECTOR);
-
-          if (pdfContent) {
-            pdfContent.setAttribute('data-scroll-to-page', String(nextField.page));
-          }
-        }
-      },
-      isEnvelopeItemSwitch ? 150 : 50,
-    );
+    scrollToSigningField({
+      field: nextField,
+      currentEnvelopeItemId: currentEnvelopeItem?.id,
+      setCurrentEnvelopeItem,
+    });
   };
 
   const handleOnCompleteClick = async (
@@ -266,7 +249,11 @@ export const EnvelopeSignerCompleteDialog = () => {
 
       const error = AppError.parseError(err);
 
-      if (error.code !== AppErrorCode.TWO_FACTOR_AUTH_FAILED) {
+      const isTwoFactorRetry =
+        error.code === AppErrorCode.TWO_FACTOR_AUTH_FAILED ||
+        (error.code === AppErrorCode.TOO_MANY_REQUESTS && Boolean(accessAuthOptions));
+
+      if (!isTwoFactorRetry) {
         analytics.captureException(err, {
           source: 'signing',
           location: 'complete_document',
@@ -395,7 +382,8 @@ export const EnvelopeSignerCompleteDialog = () => {
       recipientPayload={recipientPayload}
       onSignatureComplete={isDirectTemplate ? handleDirectTemplateCompleteClick : handleOnCompleteClick}
       documentTitle={envelope.title}
-      fields={recipientFieldsRemaining}
+      isComplete={pendingRecipientSigningItems.length === 0}
+      nextField={pendingRecipientSigningItems[0]?.primaryField}
       hasStampSignature={hasStampSignature}
       skipConsentRecording={isDirectTemplate}
       fieldsValidated={handleOnNextFieldClick}

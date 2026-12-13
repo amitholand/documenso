@@ -11,10 +11,7 @@ import { AppError, AppErrorCode } from '@documenso/lib/errors/app-error';
 import { type TRecipientAccessAuth, ZDocumentAccessAuthSchema } from '@documenso/lib/types/document-auth';
 import { ZFieldMetaSchema } from '@documenso/lib/types/field-meta';
 import type { TSigningConsentInput } from '@documenso/lib/types/signing-consent';
-import {
-  fieldsContainUnsignedRequiredField,
-  isFieldUnsignedAndRequired,
-} from '@documenso/lib/utils/advanced-fields-helpers';
+import { isFieldUnsignedAndRequired } from '@documenso/lib/utils/advanced-fields-helpers';
 import { zEmail } from '@documenso/lib/utils/zod';
 import { trpc } from '@documenso/trpc/react';
 import { Button } from '@documenso/ui/primitives/button';
@@ -53,7 +50,18 @@ import { useRequiredDocumentSigningAuthContext } from './document-signing-auth-p
 export type DocumentSigningCompleteDialogProps = {
   isSubmitting: boolean;
   documentTitle: string;
-  fields: Field[];
+  /**
+   * Whether the recipient has filled in everything needed to complete. Callers decide,
+   * since V1 and V2 envelopes have different rules.
+   */
+  isComplete: boolean;
+  /**
+   * Fork: the recipient's fields, used to detect an uploaded company stamp and to name the
+   * field the "Next" button leads to.
+   */
+  fields?: Field[];
+  /** Fork: the field the "Next" button leads to, when the caller decides it (e.g. grouped fields). */
+  nextField?: Field;
   fieldsValidated: () => void | Promise<void>;
   onSignatureComplete: (
     nextSigner?: { name: string; email: string },
@@ -141,10 +149,14 @@ const buildSigningConsentFormSchema = (messages: { approvalRequired: string; req
 
 type TSigningConsentFormSchema = z.infer<typeof ZSigningConsentFormSchema>;
 
+const NO_FIELDS: Field[] = [];
+
 export const DocumentSigningCompleteDialog = ({
   isSubmitting,
   documentTitle,
-  fields,
+  isComplete,
+  fields = NO_FIELDS,
+  nextField: nextFieldOverride,
   fieldsValidated,
   onSignatureComplete,
   recipient,
@@ -191,8 +203,6 @@ export const DocumentSigningCompleteDialog = ({
     },
   });
 
-  const isComplete = useMemo(() => !fieldsContainUnsignedRequiredField(fields), [fields]);
-
   const requiresConsent = recipient.role === RecipientRole.SIGNER;
 
   const hasStamp = useMemo(
@@ -231,7 +241,7 @@ export const DocumentSigningCompleteDialog = ({
 
   // Name the field the "Next" button leads to, so signers know what they will fill in.
   const nextFieldName = useMemo(() => {
-    const nextField = fields.find(isFieldUnsignedAndRequired);
+    const nextField = nextFieldOverride ?? fields.find(isFieldUnsignedAndRequired);
 
     if (!nextField) {
       return null;
@@ -240,10 +250,12 @@ export const DocumentSigningCompleteDialog = ({
     const label = ZFieldMetaSchema.safeParse(nextField.fieldMeta).data?.label;
 
     return label || i18n._(FRIENDLY_FIELD_TYPE[nextField.type]);
-  }, [fields, i18n]);
+  }, [nextFieldOverride, fields, i18n]);
 
   const completionRequires2FA = useMemo(
-    () => derivedRecipientAccessAuth.includes('TWO_FACTOR_AUTH'),
+    () =>
+      derivedRecipientAccessAuth.includes('TWO_FACTOR_AUTH') ||
+      derivedRecipientAccessAuth.includes('EXTERNAL_TWO_FACTOR_AUTH'),
     [derivedRecipientAccessAuth],
   );
 
@@ -329,6 +341,15 @@ export const DocumentSigningCompleteDialog = ({
         form.setValue('accessAuthOptions', undefined);
 
         setTwoFactorValidationError('Invalid verification code. Please try again.');
+        setShowTwoFactorForm(true);
+
+        return;
+      }
+
+      if (AppErrorCode.TOO_MANY_REQUESTS === err.code && data.accessAuthOptions) {
+        form.setValue('accessAuthOptions', undefined);
+
+        setTwoFactorValidationError(t`Too many verification attempts. Please wait 15 minutes and try again.`);
         setShowTwoFactorForm(true);
 
         return;

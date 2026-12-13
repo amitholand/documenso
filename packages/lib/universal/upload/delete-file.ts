@@ -1,7 +1,9 @@
 import { DocumentDataType } from '@prisma/client';
 import { match } from 'ts-pattern';
 
-import { deleteS3File } from './server-actions';
+import { getStorageProvider } from './providers';
+
+// Fork: upstream removed this helper as unused, but deleting orphaned document data still needs it.
 
 export type DeleteFileOptions = {
   type: DocumentDataType;
@@ -10,12 +12,8 @@ export type DeleteFileOptions = {
 
 export const deleteFile = async ({ type, data }: DeleteFileOptions) => {
   return await match(type)
-    .with(DocumentDataType.S3_PATH, async () => deleteFileFromS3(data))
+    .with(DocumentDataType.S3_PATH, async () => getStorageProvider().deleteFile(data))
     .otherwise(() => {
       return;
     });
-};
-
-const deleteFileFromS3 = async (key: string) => {
-  await deleteS3File(key);
 };

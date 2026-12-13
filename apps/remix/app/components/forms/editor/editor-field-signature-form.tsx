@@ -85,7 +85,7 @@ export const EditorFieldSignatureForm = ({
 
   return (
     <Form {...form}>
-      <form>
+      <form onSubmit={(e) => e.preventDefault()}>
         <fieldset className="flex flex-col gap-4">
           <div>
             <EditorGenericLabelField formControl={form.control} />
