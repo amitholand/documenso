@@ -11,6 +11,7 @@ import { match } from 'ts-pattern';
 import { cn } from '../../lib/utils';
 import { useToast } from '../use-toast';
 import { checkSignatureValidity, toTrimmedDataURL } from './helper';
+import { prepareUploadedSignatureImage } from './signature-image-processing';
 
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 4;
@@ -83,7 +84,11 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
   const $el = useRef<HTMLCanvasElement>(null);
   const $fileInput = useRef<HTMLInputElement>(null);
 
-  const $sourceImage = useRef<HTMLImageElement | null>(null);
+  /**
+   * The image being placed. For an uploaded photo this may be a canvas holding
+   * the photo cropped to the stamp or signature.
+   */
+  const $sourceImage = useRef<HTMLImageElement | HTMLCanvasElement | null>(null);
   const $transform = useRef({ zoom: 1, offsetX: 0, offsetY: 0 });
   const $drag = useRef<DragState | null>(null);
   const $pendingFrame = useRef<number | null>(null);
@@ -102,7 +107,7 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
    * The scale at which the image fits entirely within the canvas while
    * preserving its aspect ratio.
    */
-  const getFitScale = (image: HTMLImageElement, canvas: HTMLCanvasElement) =>
+  const getFitScale = (image: HTMLImageElement | HTMLCanvasElement, canvas: HTMLCanvasElement) =>
     Math.min(canvas.width / image.width, canvas.height / image.height);
 
   const draw = () => {
@@ -304,7 +309,9 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
       return;
     }
 
-    $sourceImage.current = img;
+    // Crop photos to the stamp or signature, so the empty paper around it
+    // doesn't make it tiny once placed in the field. Pixels are not changed.
+    $sourceImage.current = prepareUploadedSignatureImage(img);
     $transform.current = { zoom: 1, offsetX: 0, offsetY: 0 };
 
     setHasImage(true);
