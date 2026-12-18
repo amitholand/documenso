@@ -370,7 +370,9 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
       <canvas
         data-testid="signature-pad-upload"
         ref={$el}
-        className={cn('h-full w-full dark:hue-rotate-180 dark:invert', {
+        // No dark-mode colour inversion here, unlike the drawing pad: the
+        // upload is a photo, and inverting it would show a negative.
+        className={cn('h-full w-full', {
           'cursor-grab': hasImage && !isDragging,
           'cursor-grabbing': isDragging,
         })}

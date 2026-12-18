@@ -1,5 +1,6 @@
 import { isBase64Image, SIGNATURE_CANVAS_DPI } from '@documenso/lib/constants/signatures';
-import { useEffect, useRef } from 'react';
+import { hasTransparentBackground } from '@documenso/lib/utils/signature-image-crop';
+import { useEffect, useRef, useState } from 'react';
 
 import { cn } from '../../lib/utils';
 
@@ -11,11 +12,37 @@ export type SignatureRenderProps = {
 };
 
 /**
+ * Returns true when an image has no transparent background, such as a photo.
+ */
+const isOpaque = (img: HTMLImageElement) => {
+  const scale = Math.min(1, 64 / Math.max(img.width, img.height, 1));
+  const canvas = document.createElement('canvas');
+
+  canvas.width = Math.max(1, Math.round(img.width * scale));
+  canvas.height = Math.max(1, Math.round(img.height * scale));
+
+  const ctx = canvas.getContext('2d');
+
+  if (!ctx) {
+    return false;
+  }
+
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+  return !hasTransparentBackground(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
+};
+
+/**
  * Renders a typed, uploaded or drawn signature.
  */
 export const SignatureRender = ({ className, value }: SignatureRenderProps) => {
   const $el = useRef<HTMLCanvasElement>(null);
   const $imageData = useRef<ImageData | null>(null);
+
+  // Drawn and typed signatures are dark ink on a transparent background, so
+  // they are inverted in dark mode to stay visible. An uploaded photo (a
+  // stamp) is opaque and is shown with its real colours.
+  const [isOpaqueImage, setIsOpaqueImage] = useState(false);
 
   const renderTypedSignature = () => {
     if (!$el.current) {
@@ -95,6 +122,8 @@ export const SignatureRender = ({ className, value }: SignatureRenderProps) => {
 
       ctx?.drawImage(img, x, y, scaledWidth, scaledHeight);
 
+      setIsOpaqueImage(isOpaque(img));
+
       const defaultImageData = ctx?.getImageData(0, 0, width, height) || null;
 
       $imageData.current = defaultImageData;
@@ -112,6 +141,8 @@ export const SignatureRender = ({ className, value }: SignatureRenderProps) => {
 
   useEffect(() => {
     let isMounted = true;
+
+    setIsOpaqueImage(false);
 
     if (isBase64Image(value)) {
       renderImageSignature();
@@ -138,7 +169,7 @@ export const SignatureRender = ({ className, value }: SignatureRenderProps) => {
   return (
     <canvas
       ref={$el}
-      className={cn('h-full w-full dark:hue-rotate-180 dark:invert', className)}
+      className={cn('h-full w-full', !isOpaqueImage && 'dark:hue-rotate-180 dark:invert', className)}
       style={{ touchAction: 'none' }}
     />
   );

@@ -80,6 +80,76 @@ const contains = (
   maxY: number,
 ) => rect.x <= minX && rect.y <= minY && rect.x + rect.width - 1 >= maxX && rect.y + rect.height - 1 >= maxY;
 
+/**
+ * A photo of a sheet of lined paper lying on a textured carpet, with faint
+ * blue ruled lines broken up by the light (slope tilts them, as in a photo
+ * taken at a slight angle), and a small dark text stamp near its top right.
+ */
+const createSheetOnCarpet = (width: number, height: number, slope: number) => {
+  const random = createRandom(7);
+  const data = new Uint8ClampedArray(width * height * 4);
+
+  const sheet = { minX: 60, minY: 300, maxX: width - 60, maxY: height - 180 };
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      const onSheet = x >= sheet.minX && x <= sheet.maxX && y >= sheet.minY && y <= sheet.maxY;
+
+      // Carpet: grey with strong grain. Sheet: bright with a little noise.
+      const light = onSheet ? 225 + (random() - 0.5) * 10 : 135 + (random() - 0.5) * 70;
+
+      data[i] = light;
+      data[i + 1] = light * 0.98;
+      data[i + 2] = onSheet ? light : light * 0.9;
+      data[i + 3] = 255;
+    }
+  }
+
+  // Ruled lines every 36 pixels, faint blue, with gaps where the light hits.
+  for (let line = sheet.minY + 60; line < sheet.maxY - 10; line += 36) {
+    for (let x = sheet.minX + 5; x < sheet.maxX - 5; x++) {
+      if (Math.floor(x / 70) % 3 === 2) {
+        continue;
+      }
+
+      const y = Math.round(line + (x - sheet.minX) * slope);
+
+      for (let dy = 0; dy < 3; dy++) {
+        const i = ((y + dy) * width + x) * 4;
+
+        data[i] = 150;
+        data[i + 1] = 175;
+        data[i + 2] = 215;
+      }
+    }
+  }
+
+  // The stamp: two rows of small dark letters.
+  const stamp = { minX: width - 280, minY: sheet.minY + 70, maxX: width - 160, maxY: sheet.minY + 106 };
+
+  for (let row = 0; row < 2; row++) {
+    for (let letter = 0; letter < 10; letter++) {
+      const lx = stamp.minX + letter * 12;
+      const ly = stamp.minY + row * 22;
+
+      for (let y = ly; y < ly + 14; y++) {
+        for (let x = lx; x < lx + 8; x++) {
+          if ((x + y) % 3 !== 0) {
+            const i = (y * width + x) * 4;
+
+            data[i] = 45;
+            data[i + 1] = 45;
+            data[i + 2] = 55;
+          }
+        }
+      }
+    }
+  }
+
+  return { data, stamp };
+};
+
 describe('findSignatureCropRect', () => {
   it('crops a small stamp in a large photo to the stamp with a margin', () => {
     const width = 800;
@@ -260,5 +330,30 @@ describe('findSignatureCropRect', () => {
     expect(rect).not.toBeNull();
     expect(contains(rect!, 180, 130, 220, 170)).toBe(true);
     expect(rect!.width).toBeLessThan(60);
+  });
+  it('finds a small stamp on a sheet of lined paper lying on a carpet', () => {
+    const width = 768;
+    const height = 1024;
+    const { data, stamp } = createSheetOnCarpet(width, height, 0);
+
+    const rect = findSignatureCropRect(data, width, height);
+
+    expect(rect).not.toBeNull();
+    expect(contains(rect!, stamp.minX, stamp.minY, stamp.maxX, stamp.maxY)).toBe(true);
+    expect(rect!.width).toBeLessThan(width / 3);
+    expect(rect!.height).toBeLessThan(height / 8);
+  });
+
+  it('ignores ruled lines that are slightly slanted in the photo', () => {
+    const width = 768;
+    const height = 1024;
+    const { data, stamp } = createSheetOnCarpet(width, height, 0.06);
+
+    const rect = findSignatureCropRect(data, width, height);
+
+    expect(rect).not.toBeNull();
+    expect(contains(rect!, stamp.minX, stamp.minY, stamp.maxX, stamp.maxY)).toBe(true);
+    expect(rect!.width).toBeLessThan(width / 3);
+    expect(rect!.height).toBeLessThan(height / 6);
   });
 });
