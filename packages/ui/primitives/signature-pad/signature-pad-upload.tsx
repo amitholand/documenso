@@ -85,8 +85,8 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
   const $fileInput = useRef<HTMLInputElement>(null);
 
   /**
-   * The image being placed. For an uploaded photo this is a canvas with the
-   * paper background already removed.
+   * The image being placed. For an uploaded photo this may be a canvas holding
+   * the photo cropped to the stamp or signature.
    */
   const $sourceImage = useRef<HTMLImageElement | HTMLCanvasElement | null>(null);
   const $transform = useRef({ zoom: 1, offsetX: 0, offsetY: 0 });
@@ -309,8 +309,8 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
       return;
     }
 
-    // Remove the paper background from photos so the signature is cropped
-    // tightly and shows clearly once placed in the field.
+    // Crop photos to the stamp or signature, so the empty paper around it
+    // doesn't make it tiny once placed in the field. Pixels are not changed.
     $sourceImage.current = prepareUploadedSignatureImage(img);
     $transform.current = { zoom: 1, offsetX: 0, offsetY: 0 };
 
