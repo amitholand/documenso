@@ -255,9 +255,57 @@ const removeSmallSpecks = (alpha: Uint8ClampedArray, width: number, height: numb
 };
 
 /**
+ * Share of the signature's size added as empty space around it when the
+ * uploaded image is cropped to the signature.
+ */
+const CROP_PADDING_SHARE = 0.04;
+
+/**
+ * Finds the smallest rectangle that holds every visible pixel, with a little
+ * padding. Returns null when the image has no visible pixels.
+ */
+export const getInkBounds = (data: Uint8ClampedArray, width: number, height: number) => {
+  let top = height;
+  let left = width;
+  let right = -1;
+  let bottom = -1;
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (data[(y * width + x) * 4 + 3] > 0) {
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+      }
+    }
+  }
+
+  if (right < 0) {
+    return null;
+  }
+
+  const padding = Math.round(Math.max(right - left, bottom - top) * CROP_PADDING_SHARE);
+
+  const x = Math.max(0, left - padding);
+  const y = Math.max(0, top - padding);
+
+  return {
+    x,
+    y,
+    width: Math.min(width, right + padding + 1) - x,
+    height: Math.min(height, bottom + padding + 1) - y,
+  };
+};
+
+/**
  * Browser helper: draws the uploaded image onto a canvas (reduced to at most
  * SIGNATURE_PHOTO_MAX_SIDE), removes the paper background when the image is
- * an opaque photo, and returns the canvas to draw from.
+ * an opaque photo, and crops it to the signature.
+ *
+ * Cropping here, at the photo's full resolution, means a signature that is
+ * small in the photo is shown large in the upload box and exported sharp,
+ * instead of being cropped later from a small, blurry patch of the preview.
  */
 export const prepareUploadedSignatureImage = (image: HTMLImageElement): HTMLCanvasElement => {
   const scale = Math.min(1, SIGNATURE_PHOTO_MAX_SIDE / Math.max(image.width, image.height));
@@ -283,5 +331,19 @@ export const prepareUploadedSignatureImage = (image: HTMLImageElement): HTMLCanv
     ctx.putImageData(imageData, 0, 0);
   }
 
-  return canvas;
+  const bounds = getInkBounds(imageData.data, canvas.width, canvas.height);
+
+  if (!bounds || (bounds.width === canvas.width && bounds.height === canvas.height)) {
+    return canvas;
+  }
+
+  const cropped = document.createElement('canvas');
+  cropped.width = bounds.width;
+  cropped.height = bounds.height;
+
+  cropped
+    .getContext('2d')
+    ?.drawImage(canvas, bounds.x, bounds.y, bounds.width, bounds.height, 0, 0, bounds.width, bounds.height);
+
+  return cropped;
 };
