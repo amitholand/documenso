@@ -65,6 +65,20 @@ const LARGE_MIN_AREA_SHARE = 0.0006;
 const FRAME_SHARE = 0.5;
 
 /**
+ * A group at the sheet's skipped edge starts the crop only when it is this many
+ * times larger than the largest group away from the edges.
+ */
+const SHEET_EDGE_MAIN_FACTOR = 3;
+
+/**
+ * A large group at an edge is still taken for a stamp when it is at most
+ * STAMP_MAX_ASPECT times longer than wide and fills at most STAMP_MAX_FILL of
+ * its box.
+ */
+const STAMP_MAX_ASPECT = 2.5;
+const STAMP_MAX_FILL = 0.4;
+
+/**
  * Empty space added around the crop, as a share of its larger side.
  */
 const CROP_PADDING_SHARE = 0.1;
@@ -107,6 +121,23 @@ const SLANTED_LINE_MAX_SLOPE = 0.1;
 const SLANTED_LINE_MAX_FILL = 1.2;
 
 /**
+ * In a line-shaped group, a stretch at least LINE_MIN_STRETCH times the
+ * thin-line limit long, where the group is no thicker than LINE_THICKNESS_FACTOR
+ * times its typical thickness (and at least LINE_MIN_THICKNESS pixels), is a
+ * printed line.
+ */
+const LINE_MIN_STRETCH = 4;
+const LINE_THICKNESS_FACTOR = 1.5;
+const LINE_MIN_THICKNESS = 3;
+const LINE_MAX_THICKNESS_SHARE = 0.8;
+
+/**
+ * A short line-shaped group is a leftover piece of a printed line when at
+ * least this share of it is made of line slices.
+ */
+const LINE_PIECE_SHARE = 0.6;
+
+/**
  * A row (or column) belongs to a printed line when at least RULED_MIN_COVERAGE
  * of it is marked, spread over at least all but one of RULED_BINS equal parts
  * of the sheet. A band of such rows no taller than RULED_BAND_FACTOR times the
@@ -115,6 +146,7 @@ const SLANTED_LINE_MAX_FILL = 1.2;
 const RULED_MIN_COVERAGE = 0.2;
 const RULED_BINS = 5;
 const RULED_BAND_FACTOR = 1.5;
+const RULED_MIN_RUN = 2;
 
 export type SignatureCropRect = {
   x: number;
@@ -124,12 +156,16 @@ export type SignatureCropRect = {
 };
 
 type Group = {
+  /** Number of the group in the label map that findGroups fills in. */
+  label: number;
   size: number;
   minX: number;
   minY: number;
   maxX: number;
   maxY: number;
   touchesBorder: boolean;
+  /** Touches the edge of the photo itself, not only the skipped edge of a sheet. */
+  touchesPhotoEdge: boolean;
 };
 
 /**
@@ -210,6 +246,7 @@ type Region = {
   maxX: number;
   maxY: number;
   area: number;
+  margin: number;
 };
 
 const computeLuminance = (data: Uint8ClampedArray, pixelCount: number) => {
@@ -356,6 +393,96 @@ const blur = (values: Float32Array, width: number, height: number, radius: numbe
 };
 
 /**
+ * Returns the mask of the convex outline around the pixels that are not
+ * marked as outside.
+ */
+const fillConvexOutline = (outside: Uint8Array, width: number, height: number) => {
+  // Each row's leftmost and rightmost pixel, in order of y.
+  const points: Array<[number, number]> = [];
+
+  for (let y = 0; y < height; y++) {
+    let first = -1;
+    let last = -1;
+
+    for (let x = 0; x < width; x++) {
+      if (outside[y * width + x] === 0) {
+        if (first < 0) first = x;
+        last = x;
+      }
+    }
+
+    if (first >= 0) {
+      points.push([first, y], [last, y]);
+    }
+  }
+
+  const filled = new Uint8Array(width * height);
+
+  if (points.length === 0) {
+    return filled;
+  }
+
+  // Andrew's monotone chain, on points sorted by x then y.
+  points.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+  const cross = (o: [number, number], a: [number, number], b: [number, number]) =>
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+
+  const lower: Array<[number, number]> = [];
+
+  for (const point of points) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], point) <= 0) lower.pop();
+    lower.push(point);
+  }
+
+  const upper: Array<[number, number]> = [];
+
+  for (let i = points.length - 1; i >= 0; i--) {
+    const point = points[i];
+
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], point) <= 0) upper.pop();
+    upper.push(point);
+  }
+
+  const hull = lower.slice(0, -1).concat(upper.slice(0, -1));
+
+  // Fill each row between where the outline crosses it.
+  for (let y = 0; y < height; y++) {
+    let left = Infinity;
+    let right = -Infinity;
+
+    for (let i = 0; i < hull.length; i++) {
+      const [x0, y0] = hull[i];
+      const [x1, y1] = hull[(i + 1) % hull.length];
+
+      if (y < Math.min(y0, y1) || y > Math.max(y0, y1)) {
+        continue;
+      }
+
+      if (y0 === y1) {
+        left = Math.min(left, x0, x1);
+        right = Math.max(right, x0, x1);
+      } else {
+        const x = x0 + ((y - y0) * (x1 - x0)) / (y1 - y0);
+
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+      }
+    }
+
+    if (left > right) {
+      continue;
+    }
+
+    for (let x = Math.max(0, Math.ceil(left)); x <= Math.min(width - 1, Math.floor(right)); x++) {
+      filled[y * width + x] = 1;
+    }
+  }
+
+  return filled;
+};
+
+/**
  * Finds a sheet of paper lying on a darker background, and returns its inner
  * part. Returns null when the photo is all paper, or no sheet stands out
  * clearly, in which case the whole photo is searched as before.
@@ -458,14 +585,15 @@ const findPaper = (rawLuminance: Float32Array, width: number, height: number): R
     if (p < pixelCount - width) pushOutside(p + width);
   }
 
-  const sheet = new Uint8Array(pixelCount);
+  // A sheet is a convex shape. Filling its convex outline also takes in a
+  // stamp that reaches the sheet's edge and cuts into its outline.
+  const sheet = fillConvexOutline(outside, width, height);
   let sheetArea = 0;
   let sheetSum = 0;
   let outsideSum = 0;
 
   for (let p = 0; p < pixelCount; p++) {
-    if (outside[p] === 0) {
-      sheet[p] = 1;
+    if (sheet[p] === 1) {
       sheetArea++;
       sheetSum += luminance[p];
     } else {
@@ -490,7 +618,8 @@ const findPaper = (rawLuminance: Float32Array, width: number, height: number): R
 
   // The core was shrunk by `bridge`; shrink the filled sheet by the edge
   // margin on top of that.
-  const inside = morph(sheet, width, height, Math.max(1, Math.round(shortSide * PAPER_EDGE_SHARE)), false);
+  const edgeMargin = Math.max(1, Math.round(shortSide * PAPER_EDGE_SHARE));
+  const inside = morph(sheet, width, height, edgeMargin, false);
 
   let minX = width;
   let minY = height;
@@ -514,7 +643,7 @@ const findPaper = (rawLuminance: Float32Array, width: number, height: number): R
     return null;
   }
 
-  return { inside, minX, minY, maxX, maxY, area };
+  return { inside, minX, minY, maxX, maxY, area, margin: edgeMargin + bridge };
 };
 
 /**
@@ -687,6 +816,7 @@ const clearRuledLines = (
   thinLimit: number,
 ) => {
   const maxBand = Math.ceil(thinLimit * RULED_BAND_FACTOR);
+  const minRun = thinLimit * RULED_MIN_RUN;
 
   const clearBands = (horizontal: boolean) => {
     const lineStart = horizontal ? bounds.minY : bounds.minX;
@@ -722,10 +852,26 @@ const clearRuledLines = (
         bandStart = line;
       } else if (!ruled && bandStart >= 0) {
         if (line - bandStart <= maxBand) {
-          // Widen by a pixel each side, for the line's soft edges.
+          // Clear the long runs in the band (widened by a pixel each side, for
+          // the line's soft edges). Short runs are kept: they are the strokes
+          // of letters that the line passes through or runs next to.
           for (let l = Math.max(lineStart, bandStart - 1); l <= Math.min(lineEnd, line); l++) {
-            for (let pos = spanStart; pos <= spanEnd; pos++) {
-              marked[at(l, pos)] = 0;
+            let runStart = -1;
+
+            for (let pos = spanStart; pos <= spanEnd + 1; pos++) {
+              const on = pos <= spanEnd && marked[at(l, pos)] === 1;
+
+              if (on && runStart < 0) {
+                runStart = pos;
+              } else if (!on && runStart >= 0) {
+                if (pos - runStart >= minRun) {
+                  for (let q = runStart; q < pos; q++) {
+                    marked[at(l, q)] = 0;
+                  }
+                }
+
+                runStart = -1;
+              }
             }
           }
         }
@@ -742,7 +888,13 @@ const clearRuledLines = (
 /**
  * Splits the marked pixels into connected groups.
  */
-const findGroups = (marked: Uint8Array, width: number, height: number, inside?: Uint8Array) => {
+const findGroups = (
+  marked: Uint8Array,
+  width: number,
+  height: number,
+  labels: Int32Array,
+  inside?: Uint8Array,
+) => {
   const pixelCount = width * height;
   const seen = new Uint8Array(pixelCount);
   const stack = new Int32Array(pixelCount);
@@ -754,12 +906,14 @@ const findGroups = (marked: Uint8Array, width: number, height: number, inside?: 
     }
 
     const group: Group = {
+      label: groups.length,
       size: 0,
       minX: width,
       minY: height,
       maxX: -1,
       maxY: -1,
       touchesBorder: false,
+      touchesPhotoEdge: false,
     };
 
     let top = 0;
@@ -772,18 +926,19 @@ const findGroups = (marked: Uint8Array, width: number, height: number, inside?: 
       const x = p % width;
       const y = (p - x) / width;
 
+      labels[p] = group.label;
       group.size++;
       group.minX = Math.min(group.minX, x);
       group.maxX = Math.max(group.maxX, x);
       group.minY = Math.min(group.minY, y);
       group.maxY = Math.max(group.maxY, y);
 
-      if (
-        x === 0 ||
-        y === 0 ||
-        x === width - 1 ||
-        y === height - 1 ||
-        (inside && (inside[p - 1] === 0 || inside[p + 1] === 0 || inside[p - width] === 0 || inside[p + width] === 0))
+      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) {
+        group.touchesBorder = true;
+        group.touchesPhotoEdge = true;
+      } else if (
+        inside &&
+        (inside[p - 1] === 0 || inside[p + 1] === 0 || inside[p - width] === 0 || inside[p + width] === 0)
       ) {
         group.touchesBorder = true;
       }
@@ -877,11 +1032,12 @@ export const findSignatureCropRect = (
     return null;
   }
 
-  const isLinePiece = (group: Group) => {
+  const labels = new Int32Array(width * height).fill(-1);
+
+  const isLineShaped = (group: Group) => {
     const groupWidth = group.maxX - group.minX + 1;
     const groupHeight = group.maxY - group.minY + 1;
     const thickness = Math.min(groupWidth, groupHeight);
-
     const length = Math.max(groupWidth, groupHeight);
 
     if (thickness <= thinLimit && length >= thickness * THIN_LINE_RATIO) {
@@ -897,15 +1053,150 @@ export const findSignatureCropRect = (
     );
   };
 
-  const groups = findGroups(marked, width, height, paper?.inside).filter(
-    (group) => group.size >= MIN_GROUP_PIXELS && !isLinePiece(group),
+  // Erases the printed lines in a line-shaped group. Along the group (its
+  // columns when it lies level, its rows when it stands upright), a printed
+  // line is a long stretch where the group is no thicker than usual. Letters
+  // and stamp marks are thicker, and the gaps between letters are short, so
+  // the stamp is kept, also when a printed line runs into it.
+  const eraseLineStretches = (group: Group, erase = true) => {
+    const isLevel = group.maxX - group.minX >= group.maxY - group.minY;
+    const [outerStart, outerEnd, innerStart, innerEnd] = isLevel
+      ? [group.minX, group.maxX, group.minY, group.maxY]
+      : [group.minY, group.maxY, group.minX, group.maxX];
+    const at = (outer: number, inner: number) => (isLevel ? inner * width + outer : outer * width + inner);
+
+    const sliceCount = outerEnd - outerStart + 1;
+    const counts = new Int32Array(sliceCount);
+    const firsts = new Int32Array(sliceCount);
+    const lasts = new Int32Array(sliceCount);
+
+    for (let outer = outerStart; outer <= outerEnd; outer++) {
+      const i = outer - outerStart;
+
+      firsts[i] = -1;
+
+      for (let inner = innerStart; inner <= innerEnd; inner++) {
+        if (labels[at(outer, inner)] === group.label) {
+          counts[i]++;
+
+          if (firsts[i] < 0) firsts[i] = inner;
+          lasts[i] = inner;
+        }
+      }
+    }
+
+    const sorted = Array.from(counts).sort((a, b) => a - b);
+    // A printed line is thinner than letters: at most a share of the
+    // thin-line limit, however thick the group typically is.
+    const lineLimit = Math.max(
+      LINE_MIN_THICKNESS,
+      Math.min(sorted[Math.floor(sorted.length / 2)] * LINE_THICKNESS_FACTOR, thinLimit * LINE_MAX_THICKNESS_SHARE),
+    );
+    const minStretch = thinLimit * LINE_MIN_STRETCH;
+
+    // A slice belongs to a line when the group is thin there, in one piece,
+    // and in line with the slice before it. Letters break one of these.
+    const isLineSlice = (i: number) => {
+      if (counts[i] === 0 || counts[i] > lineLimit || lasts[i] - firsts[i] + 1 !== counts[i]) {
+        return false;
+      }
+
+      if (i === 0 || counts[i - 1] === 0) {
+        return true;
+      }
+
+      return Math.abs(firsts[i] + lasts[i] - firsts[i - 1] - lasts[i - 1]) <= 2;
+    };
+
+    if (!erase) {
+      let lineSlices = 0;
+
+      for (let i = 0; i < counts.length; i++) {
+        if (isLineSlice(i)) lineSlices++;
+      }
+
+      return lineSlices / counts.length;
+    }
+
+    let start = -1;
+
+    for (let i = 0; i <= counts.length; i++) {
+      const thin = i < counts.length && isLineSlice(i);
+
+      if (thin && start < 0) {
+        start = i;
+      } else if (!thin && start >= 0) {
+        if (i - start >= minStretch) {
+          for (let outer = outerStart + start; outer < outerStart + i; outer++) {
+            for (let inner = innerStart; inner <= innerEnd; inner++) {
+              const p = at(outer, inner);
+
+              if (labels[p] === group.label) marked[p] = 0;
+            }
+          }
+        }
+
+        start = -1;
+      }
+    }
+
+    return 0;
+  };
+
+  let lineCandidates = findGroups(marked, width, height, labels, paper?.inside);
+  let erased = false;
+
+  for (const group of lineCandidates) {
+    if (group.size >= MIN_GROUP_PIXELS && isLineShaped(group)) {
+      eraseLineStretches(group);
+      erased = true;
+    }
+  }
+
+  if (erased) {
+    labels.fill(-1);
+    lineCandidates = findGroups(marked, width, height, labels, paper?.inside);
+  }
+
+  // What is left of the printed lines is dropped too: short line-shaped pieces
+  // that are made of line slices.
+  const groups = lineCandidates.filter(
+    (group) =>
+      group.size >= MIN_GROUP_PIXELS &&
+      !(isLineShaped(group) && eraseLineStretches(group, false) >= LINE_PIECE_SHARE),
   );
 
+  // A group on the photo's edge that spans much of the photo is the page's
+  // edge, the table or a shadow, never part of the stamp. A large stamp that
+  // reaches the edge is told apart by its shape: about as wide as it is tall,
+  // and mostly hollow (a ring, a frame around letters), where an edge or a
+  // table is long or solid.
+  const isFrame = (group: Group) => {
+    const groupWidth = group.maxX - group.minX + 1;
+    const groupHeight = group.maxY - group.minY + 1;
+
+    if (!group.touchesBorder || (groupWidth <= areaWidth * FRAME_SHARE && groupHeight <= areaHeight * FRAME_SHARE)) {
+      return false;
+    }
+
+    const isStampShaped =
+      Math.max(groupWidth, groupHeight) <= Math.min(groupWidth, groupHeight) * STAMP_MAX_ASPECT &&
+      group.size <= groupWidth * groupHeight * STAMP_MAX_FILL;
+
+    return !isStampShaped;
+  };
+
+  const largest = (candidates: Group[]) =>
+    candidates.reduce<Group | null>((best, group) => (!best || group.size > best.size ? group : best), null);
+
   // Start from the largest group that doesn't touch the photo's edge. Groups
-  // on the edge are usually shadows, the table or the page's edge.
-  const main = groups
-    .filter((group) => !group.touchesBorder)
-    .reduce<Group | null>((best, group) => (!best || group.size > best.size ? group : best), null);
+  // on the edge are usually shadows, the table or the page's edge. A stamp
+  // that reaches the sheet's edge touches the skipped edge of the sheet, so it
+  // may start the crop too, when it is clearly the largest mark.
+  const inner = largest(groups.filter((group) => !group.touchesBorder));
+  const atSheetEdge = largest(groups.filter((group) => !group.touchesPhotoEdge && group.touchesBorder && !isFrame(group)));
+
+  const main = atSheetEdge && (!inner || atSheetEdge.size > inner.size * SHEET_EDGE_MAIN_FACTOR) ? atSheetEdge : inner;
 
   if (!main) {
     return null;
@@ -942,13 +1233,7 @@ export const findSignatureCropRect = (
       const isLarge =
         !group.touchesBorder && group.size >= main.size * LARGE_GROUP_SHARE && group.size >= minLargeSize;
 
-      // A group on the photo's edge that spans much of the photo is the page's
-      // edge, the table or a shadow, never part of the stamp.
-      const isFrame =
-        group.touchesBorder &&
-        (group.maxX - group.minX + 1 > areaWidth * FRAME_SHARE || group.maxY - group.minY + 1 > areaHeight * FRAME_SHARE);
-
-      if ((isNear || isLarge) && !isFrame) {
+      if ((isNear || isLarge) && !isFrame(group)) {
         included.add(group);
 
         minX = Math.min(minX, group.minX);
@@ -966,6 +1251,18 @@ export const findSignatureCropRect = (
         }
       }
     }
+  }
+
+  // The sheet's edge was skipped. When the stamp reaches it (a stamp at the
+  // very edge of the page, or partly off it), widen the crop over the edge so
+  // none of the stamp is cut off.
+  if (paper) {
+    const reach = paper.margin + 1;
+
+    if (minX - reach <= paper.minX) minX = Math.max(0, minX - reach);
+    if (minY - reach <= paper.minY) minY = Math.max(0, minY - reach);
+    if (maxX + reach >= paper.maxX) maxX = Math.min(width - 1, maxX + reach);
+    if (maxY + reach >= paper.maxY) maxY = Math.min(height - 1, maxY + reach);
   }
 
   const rect = padRect(minX, minY, maxX, maxY, width, height);

@@ -85,7 +85,7 @@ const contains = (
  * blue ruled lines broken up by the light (slope tilts them, as in a photo
  * taken at a slight angle), and a small dark text stamp near its top right.
  */
-const createSheetOnCarpet = (width: number, height: number, slope: number) => {
+const createSheetOnCarpet = (width: number, height: number, slope: number, stampAtEdge = false) => {
   const random = createRandom(7);
   const data = new Uint8ClampedArray(width * height * 4);
 
@@ -126,7 +126,9 @@ const createSheetOnCarpet = (width: number, height: number, slope: number) => {
   }
 
   // The stamp: two rows of small dark letters.
-  const stamp = { minX: width - 280, minY: sheet.minY + 70, maxX: width - 160, maxY: sheet.minY + 106 };
+  // Near the top right, or right against the sheet's right edge.
+  const stampLeft = stampAtEdge ? sheet.maxX - 120 : width - 280;
+  const stamp = { minX: stampLeft, minY: sheet.minY + 70, maxX: stampLeft + 120, maxY: sheet.minY + 106 };
 
   for (let row = 0; row < 2; row++) {
     for (let letter = 0; letter < 10; letter++) {
@@ -355,5 +357,61 @@ describe('findSignatureCropRect', () => {
     expect(contains(rect!, stamp.minX, stamp.minY, stamp.maxX, stamp.maxY)).toBe(true);
     expect(rect!.width).toBeLessThan(width / 3);
     expect(rect!.height).toBeLessThan(height / 6);
+  });
+  it('keeps all of a stamp that reaches the edge of the sheet', () => {
+    const width = 768;
+    const height = 1024;
+    const { data, stamp } = createSheetOnCarpet(width, height, 0, true);
+
+    const rect = findSignatureCropRect(data, width, height);
+
+    expect(rect).not.toBeNull();
+    expect(contains(rect!, stamp.minX, stamp.minY, stamp.maxX, stamp.maxY)).toBe(true);
+    expect(rect!.width).toBeLessThan(width / 3);
+  });
+
+  it('keeps the frame of a rectangular stamp under light that fades across the photo', () => {
+    const width = 800;
+    const height = 600;
+    const data = createPaper(width, height);
+
+    // Light falling off strongly towards the left of the photo.
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        const shade = 0.55 + 0.45 * (x / width);
+
+        data[i] *= shade;
+        data[i + 1] *= shade;
+        data[i + 2] *= shade;
+      }
+    }
+
+    // A rectangular stamp: a thin frame around two rows of letters.
+    const frame = { minX: 470, minY: 380, maxX: 690, maxY: 480 };
+
+    for (let y = frame.minY; y <= frame.maxY; y++) {
+      for (let x = frame.minX; x <= frame.maxX; x++) {
+        const onFrame = x - frame.minX < 4 || frame.maxX - x < 4 || y - frame.minY < 4 || frame.maxY - y < 4;
+        const onLetter =
+          x > frame.minX + 30 &&
+          x < frame.maxX - 30 &&
+          ((y > frame.minY + 25 && y < frame.minY + 45) || (y > frame.minY + 60 && y < frame.minY + 75)) &&
+          Math.floor(x / 9) % 2 === 0;
+
+        if (onFrame || onLetter) {
+          const i = (y * width + x) * 4;
+
+          data[i] = 110;
+          data[i + 1] = 50;
+          data[i + 2] = 150;
+        }
+      }
+    }
+
+    const rect = findSignatureCropRect(data, width, height);
+
+    expect(rect).not.toBeNull();
+    expect(contains(rect!, frame.minX, frame.minY, frame.maxX, frame.maxY)).toBe(true);
   });
 });
