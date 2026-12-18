@@ -55,6 +55,8 @@ const MIN_GROUP_PIXELS = 4;
 const NEAR_DISTANCE_SHARE = 0.6;
 const NEAR_MIN_SIZE_SHARE = 0.01;
 const LARGE_GROUP_SHARE = 0.15;
+const NEAR_CORE_SHARE = 0.05;
+const LARGE_MIN_AREA_SHARE = 0.0006;
 
 /**
  * A group that touches the photo's edge and spans more than this share of
@@ -78,6 +80,41 @@ const MAX_MARKED_SHARE = 0.35;
  * nothing to gain and the image is kept.
  */
 const MAX_CROP_AREA_SHARE = 0.8;
+
+/**
+ * When the photo shows a sheet of paper on a darker background (a table, a
+ * carpet, a hand), only the sheet is searched. The sheet must cover between
+ * these shares of the photo, and be at least PAPER_MIN_CONTRAST brighter than
+ * what is around it. Its outer PAPER_EDGE_SHARE (of the photo's shorter
+ * side) is skipped, since the sheet's edge and its shadow stand out too.
+ */
+const PAPER_MIN_AREA_SHARE = 0.08;
+const PAPER_MAX_AREA_SHARE = 0.92;
+const PAPER_MIN_CONTRAST = 30;
+const PAPER_EDGE_SHARE = 0.02;
+
+/**
+ * A group no thicker than this share of the photo's shorter side (at least
+ * MIN_THIN_PIXELS) that is THIN_LINE_RATIO times longer than it is thick is a
+ * piece of a printed line, such as the faint rules of notebook paper or its
+ * margin line, and is ignored.
+ */
+const THIN_LINE_SHARE = 0.012;
+const MIN_THIN_PIXELS = 3;
+const THIN_LINE_RATIO = 2.5;
+const SLANTED_LINE_MIN_LENGTH = 8;
+const SLANTED_LINE_MAX_SLOPE = 0.1;
+const SLANTED_LINE_MAX_FILL = 1.2;
+
+/**
+ * A row (or column) belongs to a printed line when at least RULED_MIN_COVERAGE
+ * of it is marked, spread over at least all but one of RULED_BINS equal parts
+ * of the sheet. A band of such rows no taller than RULED_BAND_FACTOR times the
+ * thin-line limit is a printed line.
+ */
+const RULED_MIN_COVERAGE = 0.2;
+const RULED_BINS = 5;
+const RULED_BAND_FACTOR = 1.5;
 
 export type SignatureCropRect = {
   x: number;
@@ -164,6 +201,320 @@ const findTransparentImageCrop = (data: Uint8ClampedArray, width: number, height
   const rect = padRect(minX, minY, maxX, maxY, width, height);
 
   return isWorthCropping(rect, width, height) ? rect : null;
+};
+
+type Region = {
+  inside: Uint8Array;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  area: number;
+};
+
+const computeLuminance = (data: Uint8ClampedArray, pixelCount: number) => {
+  const luminance = new Float32Array(pixelCount);
+
+  for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
+    luminance[p] = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+  }
+
+  return luminance;
+};
+
+/**
+ * Otsu's method: the brightness that best splits the pixels into a dark and a
+ * bright class.
+ */
+const findBrightnessSplit = (luminance: Float32Array) => {
+  const histogram = new Float64Array(256);
+
+  for (let p = 0; p < luminance.length; p++) {
+    histogram[Math.min(255, Math.round(luminance[p]))]++;
+  }
+
+  let total = 0;
+
+  for (let v = 0; v < 256; v++) {
+    total += v * histogram[v];
+  }
+
+  let darkCount = 0;
+  let darkSum = 0;
+  let best = 0;
+  let split = 128;
+
+  for (let v = 0; v < 256; v++) {
+    darkCount += histogram[v];
+
+    if (darkCount === 0) {
+      continue;
+    }
+
+    const brightCount = luminance.length - darkCount;
+
+    if (brightCount === 0) {
+      break;
+    }
+
+    darkSum += v * histogram[v];
+
+    const difference = darkSum / darkCount - (total - darkSum) / brightCount;
+    const score = darkCount * brightCount * difference * difference;
+
+    if (score > best) {
+      best = score;
+      split = v;
+    }
+  }
+
+  return split;
+};
+
+/**
+ * Shrinks (or, with grow, widens) a mask by a square of the given radius.
+ */
+const morph = (mask: Uint8Array, width: number, height: number, radius: number, grow: boolean) => {
+  if (radius <= 0) {
+    return mask.slice();
+  }
+
+  const stride = width + 1;
+  const integral = new Int32Array(stride * (height + 1));
+
+  for (let y = 0; y < height; y++) {
+    let row = 0;
+
+    for (let x = 0; x < width; x++) {
+      row += mask[y * width + x];
+      integral[(y + 1) * stride + (x + 1)] = integral[y * stride + (x + 1)] + row;
+    }
+  }
+
+  const out = new Uint8Array(width * height);
+
+  for (let y = 0; y < height; y++) {
+    const y0 = Math.max(0, y - radius);
+    const y1 = Math.min(height - 1, y + radius);
+
+    for (let x = 0; x < width; x++) {
+      const x0 = Math.max(0, x - radius);
+      const x1 = Math.min(width - 1, x + radius);
+
+      const sum =
+        integral[(y1 + 1) * stride + (x1 + 1)] -
+        integral[y0 * stride + (x1 + 1)] -
+        integral[(y1 + 1) * stride + x0] +
+        integral[y0 * stride + x0];
+
+      // Outside the photo counts as not paper when shrinking.
+      const full = (2 * radius + 1) * (2 * radius + 1);
+
+      out[y * width + x] = grow ? (sum > 0 ? 1 : 0) : sum === full ? 1 : 0;
+    }
+  }
+
+  return out;
+};
+
+/**
+ * Averages each pixel with its square neighbourhood of the given radius.
+ */
+const blur = (values: Float32Array, width: number, height: number, radius: number) => {
+  const stride = width + 1;
+  const integral = new Float64Array(stride * (height + 1));
+
+  for (let y = 0; y < height; y++) {
+    let row = 0;
+
+    for (let x = 0; x < width; x++) {
+      row += values[y * width + x];
+      integral[(y + 1) * stride + (x + 1)] = integral[y * stride + (x + 1)] + row;
+    }
+  }
+
+  const out = new Float32Array(width * height);
+
+  for (let y = 0; y < height; y++) {
+    const y0 = Math.max(0, y - radius);
+    const y1 = Math.min(height - 1, y + radius);
+
+    for (let x = 0; x < width; x++) {
+      const x0 = Math.max(0, x - radius);
+      const x1 = Math.min(width - 1, x + radius);
+
+      out[y * width + x] =
+        (integral[(y1 + 1) * stride + (x1 + 1)] -
+          integral[y0 * stride + (x1 + 1)] -
+          integral[(y1 + 1) * stride + x0] +
+          integral[y0 * stride + x0]) /
+        ((x1 - x0 + 1) * (y1 - y0 + 1));
+    }
+  }
+
+  return out;
+};
+
+/**
+ * Finds a sheet of paper lying on a darker background, and returns its inner
+ * part. Returns null when the photo is all paper, or no sheet stands out
+ * clearly, in which case the whole photo is searched as before.
+ */
+const findPaper = (rawLuminance: Float32Array, width: number, height: number): Region | null => {
+  const pixelCount = width * height;
+  const shortSide = Math.min(width, height);
+
+  // Blur first, so thin dark marks on the sheet (ruled lines, writing) don't
+  // split it into strips.
+  const luminance = blur(rawLuminance, width, height, Math.max(2, Math.round(shortSide * 0.015)));
+  const split = findBrightnessSplit(luminance);
+
+  const bright = new Uint8Array(pixelCount);
+
+  for (let p = 0; p < pixelCount; p++) {
+    bright[p] = luminance[p] > split ? 1 : 0;
+  }
+
+  // Shrinking first cuts thin bright bridges, such as light threads of a
+  // carpet that touch the sheet.
+  const bridge = Math.max(1, Math.round(shortSide * 0.01));
+  const core = morph(bright, width, height, bridge, false);
+
+  // The largest bright patch is the sheet.
+  const label = new Int32Array(pixelCount).fill(-1);
+  const stack = new Int32Array(pixelCount);
+  let bestLabel = -1;
+  let bestSize = 0;
+  let nextLabel = 0;
+
+  for (let start = 0; start < pixelCount; start++) {
+    if (core[start] === 0 || label[start] >= 0) {
+      continue;
+    }
+
+    let top = 0;
+    let size = 0;
+
+    stack[top++] = start;
+    label[start] = nextLabel;
+
+    while (top > 0) {
+      const p = stack[--top];
+      const x = p % width;
+
+      size++;
+
+      const neighbours = [x > 0 ? p - 1 : -1, x < width - 1 ? p + 1 : -1, p - width, p + width];
+
+      for (const n of neighbours) {
+        if (n >= 0 && n < pixelCount && core[n] === 1 && label[n] < 0) {
+          label[n] = nextLabel;
+          stack[top++] = n;
+        }
+      }
+    }
+
+    if (size > bestSize) {
+      bestSize = size;
+      bestLabel = nextLabel;
+    }
+
+    nextLabel++;
+  }
+
+  if (bestLabel < 0) {
+    return null;
+  }
+
+  // Fill the sheet's holes (the stamp and any writing) by flooding the
+  // background in from the photo's edge.
+  const outside = new Uint8Array(pixelCount);
+  let top = 0;
+
+  const pushOutside = (p: number) => {
+    if (label[p] !== bestLabel && outside[p] === 0) {
+      outside[p] = 1;
+      stack[top++] = p;
+    }
+  };
+
+  for (let x = 0; x < width; x++) {
+    pushOutside(x);
+    pushOutside((height - 1) * width + x);
+  }
+
+  for (let y = 0; y < height; y++) {
+    pushOutside(y * width);
+    pushOutside(y * width + width - 1);
+  }
+
+  while (top > 0) {
+    const p = stack[--top];
+    const x = p % width;
+
+    if (x > 0) pushOutside(p - 1);
+    if (x < width - 1) pushOutside(p + 1);
+    if (p >= width) pushOutside(p - width);
+    if (p < pixelCount - width) pushOutside(p + width);
+  }
+
+  const sheet = new Uint8Array(pixelCount);
+  let sheetArea = 0;
+  let sheetSum = 0;
+  let outsideSum = 0;
+
+  for (let p = 0; p < pixelCount; p++) {
+    if (outside[p] === 0) {
+      sheet[p] = 1;
+      sheetArea++;
+      sheetSum += luminance[p];
+    } else {
+      outsideSum += luminance[p];
+    }
+  }
+
+  const areaShare = sheetArea / pixelCount;
+
+  if (areaShare < PAPER_MIN_AREA_SHARE || areaShare > PAPER_MAX_AREA_SHARE) {
+    return null;
+  }
+
+  // Compare the sheet's typical brightness with its surroundings, leaving out
+  // the dark stamp inside it.
+  const sheetBrightness = sheetSum / sheetArea;
+  const outsideBrightness = outsideSum / (pixelCount - sheetArea);
+
+  if (sheetBrightness - outsideBrightness < PAPER_MIN_CONTRAST) {
+    return null;
+  }
+
+  // The core was shrunk by `bridge`; shrink the filled sheet by the edge
+  // margin on top of that.
+  const inside = morph(sheet, width, height, Math.max(1, Math.round(shortSide * PAPER_EDGE_SHARE)), false);
+
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  let area = 0;
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (inside[y * width + x] === 1) {
+        area++;
+        minX = Math.min(minX, x);
+        maxX = Math.max(maxX, x);
+        minY = Math.min(minY, y);
+        maxY = Math.max(maxY, y);
+      }
+    }
+  }
+
+  if (area === 0) {
+    return null;
+  }
+
+  return { inside, minX, minY, maxX, maxY, area };
 };
 
 /**
@@ -265,9 +616,15 @@ const markStandoutPixels = (data: Uint8ClampedArray, width: number, height: numb
  * Clears long straight horizontal and vertical runs, such as the lines of
  * ruled paper or the edge of the page against a table.
  */
-const clearLongLines = (marked: Uint8Array, width: number, height: number) => {
-  const minRow = Math.ceil(width * LONG_LINE_SHARE);
-  const minColumn = Math.ceil(height * LONG_LINE_SHARE);
+const clearLongLines = (
+  marked: Uint8Array,
+  width: number,
+  height: number,
+  areaWidth = width,
+  areaHeight = height,
+) => {
+  const minRow = Math.ceil(areaWidth * LONG_LINE_SHARE);
+  const minColumn = Math.ceil(areaHeight * LONG_LINE_SHARE);
 
   const toClear: number[] = [];
 
@@ -317,9 +674,75 @@ const clearLongLines = (marked: Uint8Array, width: number, height: number) => {
 };
 
 /**
+ * Clears the printed lines of ruled paper. A line shows as a thin band of
+ * rows (or columns) with marked pixels spread across the whole sheet, even
+ * where the lighting breaks it into pieces. A stamp's text also fills rows,
+ * but only across the stamp, and in a band much taller than a printed line.
+ */
+const clearRuledLines = (
+  marked: Uint8Array,
+  width: number,
+  height: number,
+  bounds: { minX: number; minY: number; maxX: number; maxY: number },
+  thinLimit: number,
+) => {
+  const maxBand = Math.ceil(thinLimit * RULED_BAND_FACTOR);
+
+  const clearBands = (horizontal: boolean) => {
+    const lineStart = horizontal ? bounds.minY : bounds.minX;
+    const lineEnd = horizontal ? bounds.maxY : bounds.maxX;
+    const spanStart = horizontal ? bounds.minX : bounds.minY;
+    const spanEnd = horizontal ? bounds.maxX : bounds.maxY;
+    const span = spanEnd - spanStart + 1;
+
+    const at = (line: number, pos: number) => (horizontal ? line * width + pos : pos * width + line);
+
+    const isRuled = (line: number) => {
+      const bins = new Uint32Array(RULED_BINS);
+      let count = 0;
+
+      for (let pos = spanStart; pos <= spanEnd; pos++) {
+        if (marked[at(line, pos)] === 1) {
+          count++;
+          bins[Math.min(RULED_BINS - 1, Math.floor(((pos - spanStart) * RULED_BINS) / span))]++;
+        }
+      }
+
+      const filledBins = bins.filter((n) => n > 0).length;
+
+      return count >= span * RULED_MIN_COVERAGE && filledBins >= RULED_BINS - 1;
+    };
+
+    let bandStart = -1;
+
+    for (let line = lineStart; line <= lineEnd + 1; line++) {
+      const ruled = line <= lineEnd && isRuled(line);
+
+      if (ruled && bandStart < 0) {
+        bandStart = line;
+      } else if (!ruled && bandStart >= 0) {
+        if (line - bandStart <= maxBand) {
+          // Widen by a pixel each side, for the line's soft edges.
+          for (let l = Math.max(lineStart, bandStart - 1); l <= Math.min(lineEnd, line); l++) {
+            for (let pos = spanStart; pos <= spanEnd; pos++) {
+              marked[at(l, pos)] = 0;
+            }
+          }
+        }
+
+        bandStart = -1;
+      }
+    }
+  };
+
+  clearBands(true);
+  clearBands(false);
+};
+
+/**
  * Splits the marked pixels into connected groups.
  */
-const findGroups = (marked: Uint8Array, width: number, height: number) => {
+const findGroups = (marked: Uint8Array, width: number, height: number, inside?: Uint8Array) => {
   const pixelCount = width * height;
   const seen = new Uint8Array(pixelCount);
   const stack = new Int32Array(pixelCount);
@@ -355,7 +778,13 @@ const findGroups = (marked: Uint8Array, width: number, height: number) => {
       group.minY = Math.min(group.minY, y);
       group.maxY = Math.max(group.maxY, y);
 
-      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) {
+      if (
+        x === 0 ||
+        y === 0 ||
+        x === width - 1 ||
+        y === height - 1 ||
+        (inside && (inside[p - 1] === 0 || inside[p + 1] === 0 || inside[p - width] === 0 || inside[p + width] === 0))
+      ) {
         group.touchesBorder = true;
       }
 
@@ -418,7 +847,24 @@ export const findSignatureCropRect = (
 
   const marked = markStandoutPixels(data, width, height);
 
-  clearLongLines(marked, width, height);
+  // When the photo shows a sheet on a table or carpet, search only the sheet.
+  const paper = findPaper(computeLuminance(data, width * height), width, height);
+
+  const areaWidth = paper ? paper.maxX - paper.minX + 1 : width;
+  const areaHeight = paper ? paper.maxY - paper.minY + 1 : height;
+  const area = paper ? paper.area : width * height;
+
+  if (paper) {
+    for (let p = 0; p < marked.length; p++) {
+      marked[p] &= paper.inside[p];
+    }
+  }
+
+  clearLongLines(marked, width, height, areaWidth, areaHeight);
+
+  const thinLimit = Math.max(MIN_THIN_PIXELS, Math.round(Math.min(width, height) * THIN_LINE_SHARE));
+
+  clearRuledLines(marked, width, height, paper ?? { minX: 0, minY: 0, maxX: width - 1, maxY: height - 1 }, thinLimit);
 
   let markedCount = 0;
 
@@ -427,11 +873,33 @@ export const findSignatureCropRect = (
   }
 
   // Nothing stands out, or so much does that the paper can't be told apart.
-  if (markedCount === 0 || markedCount / (width * height) > MAX_MARKED_SHARE) {
+  if (markedCount === 0 || markedCount / area > MAX_MARKED_SHARE) {
     return null;
   }
 
-  const groups = findGroups(marked, width, height).filter((group) => group.size >= MIN_GROUP_PIXELS);
+  const isLinePiece = (group: Group) => {
+    const groupWidth = group.maxX - group.minX + 1;
+    const groupHeight = group.maxY - group.minY + 1;
+    const thickness = Math.min(groupWidth, groupHeight);
+
+    const length = Math.max(groupWidth, groupHeight);
+
+    if (thickness <= thinLimit && length >= thickness * THIN_LINE_RATIO) {
+      return true;
+    }
+
+    // A printed line in a photo taken at a slight angle: long, nearly level,
+    // and no more pixels than a line of that length would have.
+    return (
+      length >= thinLimit * SLANTED_LINE_MIN_LENGTH &&
+      thickness <= length * SLANTED_LINE_MAX_SLOPE + thinLimit &&
+      group.size <= length * thinLimit * SLANTED_LINE_MAX_FILL
+    );
+  };
+
+  const groups = findGroups(marked, width, height, paper?.inside).filter(
+    (group) => group.size >= MIN_GROUP_PIXELS && !isLinePiece(group),
+  );
 
   // Start from the largest group that doesn't touch the photo's edge. Groups
   // on the edge are usually shadows, the table or the page's edge.
@@ -443,7 +911,15 @@ export const findSignatureCropRect = (
     return null;
   }
 
+  // Specks (paper grain, leftovers of printed lines) are never large, however
+  // small the main group is.
+  const minLargeSize = width * height * LARGE_MIN_AREA_SHARE;
+
+  // The crop grows to every group that joins. The core, which decides what
+  // counts as near, grows only with sizeable groups, so a trail of specks
+  // (paper grain, leftovers of printed lines) can't lead it across the page.
   let { minX, minY, maxX, maxY } = main;
+  const core = { minX, minY, maxX, maxY };
 
   const included = new Set<Group>([main]);
 
@@ -452,22 +928,25 @@ export const findSignatureCropRect = (
   while (changed) {
     changed = false;
 
-    const reach = Math.max(maxX - minX + 1, maxY - minY + 1) * NEAR_DISTANCE_SHARE;
+    const reach = Math.max(core.maxX - core.minX + 1, core.maxY - core.minY + 1) * NEAR_DISTANCE_SHARE;
 
     for (const group of groups) {
       if (included.has(group)) {
         continue;
       }
 
-      const isNear = group.size >= main.size * NEAR_MIN_SIZE_SHARE && rectDistance(group, minX, minY, maxX, maxY) <= reach;
+      const isNear =
+        group.size >= main.size * NEAR_MIN_SIZE_SHARE &&
+        rectDistance(group, core.minX, core.minY, core.maxX, core.maxY) <= reach;
 
-      const isLarge = !group.touchesBorder && group.size >= main.size * LARGE_GROUP_SHARE;
+      const isLarge =
+        !group.touchesBorder && group.size >= main.size * LARGE_GROUP_SHARE && group.size >= minLargeSize;
 
       // A group on the photo's edge that spans much of the photo is the page's
       // edge, the table or a shadow, never part of the stamp.
       const isFrame =
         group.touchesBorder &&
-        (group.maxX - group.minX + 1 > width * FRAME_SHARE || group.maxY - group.minY + 1 > height * FRAME_SHARE);
+        (group.maxX - group.minX + 1 > areaWidth * FRAME_SHARE || group.maxY - group.minY + 1 > areaHeight * FRAME_SHARE);
 
       if ((isNear || isLarge) && !isFrame) {
         included.add(group);
@@ -477,7 +956,14 @@ export const findSignatureCropRect = (
         maxX = Math.max(maxX, group.maxX);
         maxY = Math.max(maxY, group.maxY);
 
-        changed = true;
+        if (isLarge || group.size >= main.size * NEAR_CORE_SHARE) {
+          core.minX = Math.min(core.minX, group.minX);
+          core.minY = Math.min(core.minY, group.minY);
+          core.maxX = Math.max(core.maxX, group.maxX);
+          core.maxY = Math.max(core.maxY, group.maxY);
+
+          changed = true;
+        }
       }
     }
   }
