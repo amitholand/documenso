@@ -1,4 +1,5 @@
 import { cleanStampImage, findInkBounds } from '@documenso/lib/utils/signature-image-flatten';
+import { findStamp, type StampSearch } from '@documenso/lib/utils/signature-image-locate';
 
 /**
  * Largest side, in pixels, of a photo once loaded. Keeps every canvas well
@@ -42,6 +43,26 @@ export const loadStampPhoto = (image: HTMLImageElement) => {
   ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
 
   return canvas;
+};
+
+/**
+ * Looks for the stamp in the photo. When anything fails, nothing is found,
+ * so the signer marks the stamp themselves.
+ */
+export const locateStamp = (photo: HTMLCanvasElement): StampSearch => {
+  try {
+    const ctx = photo.getContext('2d', { willReadFrequently: true });
+
+    if (!ctx) {
+      return { frame: null, sure: false };
+    }
+
+    return findStamp(ctx.getImageData(0, 0, photo.width, photo.height).data, photo.width, photo.height);
+  } catch (err) {
+    console.error(err);
+
+    return { frame: null, sure: false };
+  }
 };
 
 /** Turns the photo by a quarter, half or three quarters of a turn. */

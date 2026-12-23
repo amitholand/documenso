@@ -3297,6 +3297,10 @@ msgstr "Character Limit"
 msgid "Charts"
 msgstr "Charts"
 
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
+msgid "Check that the frame is around the stamp, then tap Continue."
+msgstr "Check that the frame is around the stamp, then tap Continue."
+
 #: apps/remix/app/components/embed/authoring/embed-authoring-error.tsx
 msgid "Check that the ID is correct and has not been deleted."
 msgstr "Check that the ID is correct and has not been deleted."
@@ -3809,6 +3813,7 @@ msgstr "Context"
 #: apps/remix/app/routes/_unauthenticated+/verify-email.$token.tsx
 #: apps/remix/app/routes/embed+/auth+/popup.tsx
 #: packages/ui/primitives/document-flow/document-flow-root.tsx
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
 #: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
 msgid "Continue"
 msgstr "Continue"
@@ -7044,6 +7049,10 @@ msgstr "First"
 msgid "First child"
 msgstr "First child"
 
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
+msgid "Fix the crop"
+msgstr "Fix the crop"
+
 #: packages/lib/constants/admin-rules-translations.ts
 msgid "Flag account for review"
 msgstr "Flag account for review"
@@ -8014,6 +8023,10 @@ msgstr "is less than"
 #: packages/lib/constants/admin-rules-translations.ts
 msgid "is less than or equal to"
 msgstr "is less than or equal to"
+
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
+msgid "Is this your stamp?"
+msgstr "Is this your stamp?"
 
 #: packages/lib/constants/admin-rules-translations.ts
 msgid "is true"
@@ -14648,6 +14661,10 @@ msgstr "This image is invalid, please upload a valid image file."
 #: apps/remix/app/components/general/envelope-editor/content-image-upload-dialog.tsx
 msgid "This image is larger than {APP_CONTENT_IMAGE_UPLOAD_SIZE_LIMIT} MB."
 msgstr "This image is larger than {APP_CONTENT_IMAGE_UPLOAD_SIZE_LIMIT} MB."
+
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
+msgid "This is how it will look on the document."
+msgstr "This is how it will look on the document."
 
 #: apps/remix/app/components/general/envelope-editor/envelope-editor-settings-dialog.tsx
 #: packages/ui/primitives/template-flow/add-template-settings.tsx

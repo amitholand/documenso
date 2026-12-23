@@ -3302,6 +3302,10 @@ msgstr "字符限制"
 msgid "Charts"
 msgstr "图表"
 
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
+msgid "Check that the frame is around the stamp, then tap Continue."
+msgstr ""
+
 #: apps/remix/app/components/embed/authoring/embed-authoring-error.tsx
 msgid "Check that the ID is correct and has not been deleted."
 msgstr ""
@@ -3814,6 +3818,7 @@ msgstr "上下文"
 #: apps/remix/app/routes/_unauthenticated+/verify-email.$token.tsx
 #: apps/remix/app/routes/embed+/auth+/popup.tsx
 #: packages/ui/primitives/document-flow/document-flow-root.tsx
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
 #: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
 msgid "Continue"
 msgstr "继续"
@@ -7049,6 +7054,10 @@ msgstr ""
 msgid "First child"
 msgstr ""
 
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
+msgid "Fix the crop"
+msgstr ""
+
 #: packages/lib/constants/admin-rules-translations.ts
 msgid "Flag account for review"
 msgstr ""
@@ -8018,6 +8027,10 @@ msgstr ""
 
 #: packages/lib/constants/admin-rules-translations.ts
 msgid "is less than or equal to"
+msgstr ""
+
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
+msgid "Is this your stamp?"
 msgstr ""
 
 #: packages/lib/constants/admin-rules-translations.ts
@@ -14652,6 +14665,10 @@ msgstr ""
 
 #: apps/remix/app/components/general/envelope-editor/content-image-upload-dialog.tsx
 msgid "This image is larger than {APP_CONTENT_IMAGE_UPLOAD_SIZE_LIMIT} MB."
+msgstr ""
+
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
+msgid "This is how it will look on the document."
 msgstr ""
 
 #: apps/remix/app/components/general/envelope-editor/envelope-editor-settings-dialog.tsx

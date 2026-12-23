@@ -40,6 +40,11 @@ const SHARP_EDGE = 0.25;
 const SHADOW_EDGE_SHARE = 0.1;
 /** With less paper than this (share of the photo), nothing is changed. */
 const MIN_PAPER_SHARE = 0.15;
+/** Ink on the page is counted this far (pixels of the small copy) inside its outline... */
+const INK_DEPTH_INSIDE = 4;
+/** ...and off the page a colour that this many of those pixels (or this share) have is ink. */
+const MIN_INK_COLOUR = 20;
+const INK_COLOUR_SHARE = 0.02;
 /** Pieces of paper at least this big (share of the photo) mark out the page. */
 const PAPER_PIECE_SHARE = 0.005;
 
@@ -89,7 +94,7 @@ export const hasTransparentBackground = (data: Uint8ClampedArray) => {
 const luminance = (r: number, g: number, b: number) => 0.299 * r + 0.587 * g + 0.114 * b;
 
 /** Gaussian blur of one or more planes, weighted: blur(value × weight) / blur(weight). */
-const weightedBlur = (planes: Float32Array[], weight: Float32Array, w: number, h: number, sigma: number) => {
+export const weightedBlur = (planes: Float32Array[], weight: Float32Array, w: number, h: number, sigma: number) => {
   const radius = Math.ceil(3 * sigma);
   const kernel = Array.from({ length: 2 * radius + 1 }, (_, k) => Math.exp(-((k - radius) ** 2) / (2 * sigma ** 2)));
   const pass = (src: Float32Array, horizontal: boolean) => {
@@ -128,7 +133,7 @@ const weightedBlur = (planes: Float32Array[], weight: Float32Array, w: number, h
   return { values, weights };
 };
 
-const medianFilter = (plane: Float32Array, w: number, h: number, r: number) => {
+export const medianFilter = (plane: Float32Array, w: number, h: number, r: number) => {
   const out = new Float32Array(w * h);
   const window = new Float32Array((2 * r + 1) ** 2);
 
@@ -175,7 +180,7 @@ const coarseMedian = (plane: Float32Array, w: number, h: number) => {
 };
 
 /** Connected areas of `mask` (8-neighbours), each as its pixels. */
-const connectedAreas = (mask: Uint8Array, w: number, h: number) => {
+export const connectedAreas = (mask: Uint8Array, w: number, h: number) => {
   const seen = new Uint8Array(w * h);
   const areas: number[][] = [];
 
@@ -217,7 +222,7 @@ const connectedAreas = (mask: Uint8Array, w: number, h: number) => {
 };
 
 /** Convex hull (counter-clockwise) of pixels given by index, by the monotone chain method. */
-const convexHull = (pixels: number[], w: number) => {
+export const convexHull = (pixels: number[], w: number) => {
   const points = pixels.map((p) => [p % w, Math.floor(p / w)]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const cross = (o: number[], a: number[], b: number[]) =>
     (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
@@ -238,7 +243,18 @@ const convexHull = (pixels: number[], w: number) => {
   return [...half(points), ...half([...points].reverse())];
 };
 
-const insideHull = (hull: number[][], x: number, y: number) =>
+/** How far a point lies inside a convex outline (counter-clockwise), in pixels. */
+export const hullDepth = (hull: number[][], x: number, y: number) =>
+  Math.min(
+    ...hull.map((a, i) => {
+      const b = hull[(i + 1) % hull.length];
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+
+      return ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) / length;
+    }),
+  );
+
+export const insideHull = (hull: number[][], x: number, y: number) =>
   hull.every((a, i) => {
     const b = hull[(i + 1) % hull.length];
 
@@ -363,17 +379,89 @@ const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) =
     near.values[c].map((v, p) => (near.weights[p] >= 0.5 ? v : far.weights[p] > 0 ? far.values[c][p] : reference[c])),
   );
 
-  // Off the page (outside the outline of the pieces of paper) there is
-  // no ink, only a desk or table: there the estimate follows the photo's own
+  // Off the page (outside the outline of the pieces of paper) there is no
+  // ink, only a desk or table: there the estimate follows the photo's own
   // colour, so that area fades out with the paper.
   const hull = convexHull(paperPieces.flat(), w);
+  const isInside = Uint8Array.from({ length: w * h }, (_, p) => (insideHull(hull, p % w, Math.floor(p / w)) ? 1 : 0));
   const own = small.map((plane) => medianFilter(plane, w, h, MEDIAN_RADIUS));
 
   for (let p = 0; p < w * h; p++) {
-    if (!isPaper[p] && !insideHull(hull, p % w, Math.floor(p / w))) {
+    if (!isPaper[p] && !isInside[p]) {
       for (let c = 0; c < 3; c++) {
         paperSmall[c][p] = own[c][p];
       }
+    }
+  }
+
+  // A patterned surface there, like wood grain, would still leave its dark
+  // lines, so the part off the page of an area that runs from the photo's
+  // edge is cleared altogether, except pixels with a colour of the ink on the
+  // page.
+  const notPaper = connectedAreas(isPaper.map((v) => 1 - v) as Uint8Array, w, h);
+  const touchesEdge = (area: number[]) =>
+    area.some((p) => {
+      const x = p % w;
+      const y = (p - x) / w;
+
+      return x === 0 || y === 0 || x === w - 1 || y === h - 1;
+    });
+  // The colours of the ink on the page, away from its outline (where dents
+  // of a wavy edge show the table), counted in coarse bins.
+  const bin = (p: number) =>
+    (Math.floor(small[0][p] / 16) << 8) | (Math.floor(small[1][p] / 16) << 4) | Math.floor(small[2][p] / 16);
+  const inkColours = new Map<number, number>();
+  let inkPixels = 0;
+
+  for (let p = 0; p < w * h; p++) {
+    if (!isPaper[p] && isInside[p] && hullDepth(hull, p % w, Math.floor(p / w)) > INK_DEPTH_INSIDE) {
+      inkColours.set(bin(p), (inkColours.get(bin(p)) ?? 0) + 1);
+      inkPixels++;
+    }
+  }
+
+  const hasInkColour = (p: number) => {
+    let near = 0;
+
+    for (const dr of [-1, 0, 1]) {
+      for (const dg of [-1, 0, 1]) {
+        for (const db of [-1, 0, 1]) {
+          near += inkColours.get(bin(p) + (dr << 8) + (dg << 4) + db) ?? 0;
+        }
+      }
+    }
+
+    return near >= Math.max(MIN_INK_COLOUR, INK_COLOUR_SHARE * inkPixels);
+  };
+  const offPageSmall = new Uint8Array(w * h);
+
+  for (const area of notPaper.filter(touchesEdge)) {
+    for (const p of area) {
+      // Ink that runs off the page has a colour of the ink on it, and stays.
+      if (!isInside[p] && !hasInkColour(p)) {
+        offPageSmall[p] = 1;
+      }
+    }
+  }
+
+  // One pixel wider, for the dark rim where the paper's edge meets the table.
+  const offPageWide = offPageSmall.map((v, p) => {
+    const x = p % w;
+    const y = (p - x) / w;
+
+    return v ||
+      (x > 0 && offPageSmall[p - 1]) ||
+      (x < w - 1 && offPageSmall[p + 1]) ||
+      (y > 0 && offPageSmall[p - w]) ||
+      (y < h - 1 && offPageSmall[p + w])
+      ? 1
+      : 0;
+  });
+  const offPage = new Uint8Array(width * height);
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      offPage[y * width + x] = offPageWide[Math.floor((y * h) / height) * w + Math.floor((x * w) / width)];
     }
   }
 
@@ -404,7 +492,7 @@ const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) =
     }
   }
 
-  return paper;
+  return { paper, offPage };
 };
 
 export const cleanStampImage = (data: Uint8ClampedArray, width: number, height: number): StampImageCleanup => {
@@ -414,11 +502,13 @@ export const cleanStampImage = (data: Uint8ClampedArray, width: number, height: 
     return unchanged;
   }
 
-  const paper = estimatePaper(data, width, height);
+  const estimate = estimatePaper(data, width, height);
 
-  if (!paper) {
+  if (!estimate) {
     return unchanged;
   }
+
+  const { paper, offPage } = estimate;
 
   const out = new Uint8ClampedArray(data.length);
   const solid = new Uint8Array(width * height);
@@ -431,7 +521,7 @@ export const cleanStampImage = (data: Uint8ClampedArray, width: number, height: 
       darkness = Math.max(darkness, 1 - Math.min(1, data[i + c] / Math.max(1, paper[p * 3 + c])));
     }
 
-    const t = Math.min(1, Math.max(0, (darkness - INK_START) / (INK_FULL - INK_START)));
+    const t = offPage[p] ? 0 : Math.min(1, Math.max(0, (darkness - INK_START) / (INK_FULL - INK_START)));
     const alpha = t * t * (3 - 2 * t);
 
     for (let c = 0; c < 3; c++) {
