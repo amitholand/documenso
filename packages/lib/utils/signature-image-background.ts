@@ -21,14 +21,14 @@
  * that already have a transparent background are returned unchanged.
  */
 
-import { hasTransparentBackground } from './signature-image-crop';
+import { hasTransparentBackground } from "./signature-image-crop";
 
 /**
  * The paper is estimated in square blocks of this share of the image's
  * shorter side (at least MIN_BLOCK_PIXELS), from the pixels of each block that
  * are at least as bright as PAPER_PERCENTILE of them.
  */
-const BLOCK_SHARE = 1 / 12;
+const BLOCK_SHARE = 1 / 24;
 const MIN_BLOCK_PIXELS = 8;
 const PAPER_PERCENTILE = 0.6;
 
@@ -42,7 +42,7 @@ const MIN_SHADED_PAPER = 0.5;
  * A block where the ink covers most of the paper reads too dark. Its estimate
  * is replaced by the brightest of its neighbours, this many blocks around.
  */
-const PAPER_SPREAD_BLOCKS = 2;
+const PAPER_SPREAD_BLOCKS = 1;
 
 /**
  * How far a pixel is from the paper, from 0 (the paper) to 1 (black): its
@@ -78,6 +78,22 @@ const MAX_NOISE = 0.18;
  * nothing differs from the paper), the image is returned unchanged.
  */
 const MAX_INK_SHARE = 0.6;
+
+/**
+ * A shadow or a fold that is neither paper nor ink is left half clear, in
+ * wide patches. Faded ink is half clear too, but in strokes, with clear paper
+ * close by. A half-clear pixel is in a wide patch when nearly all of the
+ * square around it (HAZE_WINDOW_SHARE of the image's shorter side, at least
+ * MIN_HAZE_WINDOW pixels) is half clear too. When such pixels are more than
+ * MAX_HAZE_RATIO of the solid ink, the photo is returned unchanged rather than
+ * printing the shadow as a grey smear.
+ */
+const MAX_HAZE_RATIO = 0.3;
+const HAZE_LOW = 0.1;
+const HAZE_HIGH = 0.85;
+const HAZE_WINDOW_SHARE = 1 / 40;
+const MIN_HAZE_WINDOW = 9;
+const WIDE_HAZE_FILL = 0.8;
 const MIN_PAPER_BRIGHTNESS = 60;
 
 export type StampBackgroundResult = {
@@ -89,8 +105,15 @@ export type StampBackgroundResult = {
 /**
  * Estimates the paper's colour for every pixel, per channel.
  */
-const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) => {
-  const block = Math.max(MIN_BLOCK_PIXELS, Math.round(Math.min(width, height) * BLOCK_SHARE));
+const estimatePaper = (
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+) => {
+  const block = Math.max(
+    MIN_BLOCK_PIXELS,
+    Math.round(Math.min(width, height) * BLOCK_SHARE),
+  );
   const columns = Math.ceil(width / block);
   const rows = Math.ceil(height / block);
 
@@ -102,7 +125,8 @@ const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) =
   const histogram = new Uint32Array(256);
   const channelHistogram = new Uint32Array(256 * 3);
 
-  const brightnessAt = (i: number) => Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+  const brightnessAt = (i: number) =>
+    Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
 
   for (let by = 0; by < rows; by++) {
     for (let bx = 0; bx < columns; bx++) {
@@ -172,7 +196,9 @@ const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) =
   // ink (a solid part of the stamp), not shaded paper: fill it from the
   // nearest blocks that do show paper.
   const blockBrightness = (k: number) =>
-    0.299 * blockPaper[k * 3] + 0.587 * blockPaper[k * 3 + 1] + 0.114 * blockPaper[k * 3 + 2];
+    0.299 * blockPaper[k * 3] +
+    0.587 * blockPaper[k * 3 + 1] +
+    0.114 * blockPaper[k * 3 + 2];
 
   let brightest = 0;
 
@@ -207,8 +233,15 @@ const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) =
           [bx, by - 1],
           [bx, by + 1],
         ]) {
-          if (nx >= 0 && ny >= 0 && nx < columns && ny < rows && valid[ny * columns + nx] === 1) {
-            for (let c = 0; c < 3; c++) sum[c] += blockPaper[(ny * columns + nx) * 3 + c];
+          if (
+            nx >= 0 &&
+            ny >= 0 &&
+            nx < columns &&
+            ny < rows &&
+            valid[ny * columns + nx] === 1
+          ) {
+            for (let c = 0; c < 3; c++)
+              sum[c] += blockPaper[(ny * columns + nx) * 3 + c];
             n++;
           }
         }
@@ -237,14 +270,19 @@ const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) =
       let best = -1;
       let bestBrightness = -1;
 
-      for (let ny = Math.max(0, by - PAPER_SPREAD_BLOCKS); ny <= Math.min(rows - 1, by + PAPER_SPREAD_BLOCKS); ny++) {
+      for (
+        let ny = Math.max(0, by - PAPER_SPREAD_BLOCKS);
+        ny <= Math.min(rows - 1, by + PAPER_SPREAD_BLOCKS);
+        ny++
+      ) {
         for (
           let nx = Math.max(0, bx - PAPER_SPREAD_BLOCKS);
           nx <= Math.min(columns - 1, bx + PAPER_SPREAD_BLOCKS);
           nx++
         ) {
           const n = (ny * columns + nx) * 3;
-          const brightness = blockPaper[n] + blockPaper[n + 1] + blockPaper[n + 2];
+          const brightness =
+            blockPaper[n] + blockPaper[n + 1] + blockPaper[n + 2];
 
           if (brightness > bestBrightness) {
             bestBrightness = brightness;
@@ -271,8 +309,16 @@ const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) =
         let sum = 0;
         let n = 0;
 
-        for (let ny = Math.max(0, by - 1); ny <= Math.min(rows - 1, by + 1); ny++) {
-          for (let nx = Math.max(0, bx - 1); nx <= Math.min(columns - 1, bx + 1); nx++) {
+        for (
+          let ny = Math.max(0, by - 1);
+          ny <= Math.min(rows - 1, by + 1);
+          ny++
+        ) {
+          for (
+            let nx = Math.max(0, bx - 1);
+            nx <= Math.min(columns - 1, bx + 1);
+            nx++
+          ) {
             sum += spread[(ny * columns + nx) * 3 + c];
             n++;
           }
@@ -304,12 +350,73 @@ const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) =
         const d = smooth[(y1 * columns + x0) * 3 + c];
         const e = smooth[(y1 * columns + x1) * 3 + c];
 
-        paper[(y * width + x) * 3 + c] = (a * (1 - tx) + b * tx) * (1 - ty) + (d * (1 - tx) + e * tx) * ty;
+        paper[(y * width + x) * 3 + c] =
+          (a * (1 - tx) + b * tx) * (1 - ty) + (d * (1 - tx) + e * tx) * ty;
       }
     }
   }
 
   return paper;
+};
+
+/**
+ * Whether the transparency left behind looks like a shadow: wide patches of
+ * half-clear pixels, many compared with the solid ink.
+ */
+const hasShadowHaze = (alphas: Float32Array, width: number, height: number) => {
+  const pixelCount = width * height;
+  const radius = Math.floor(
+    Math.max(MIN_HAZE_WINDOW, Math.min(width, height) * HAZE_WINDOW_SHARE) / 2,
+  );
+
+  // A summed-area table of the half-clear pixels, so each square is counted
+  // in constant time.
+  const sums = new Uint32Array((width + 1) * (height + 1));
+  let solid = 0;
+
+  for (let y = 0; y < height; y++) {
+    let row = 0;
+
+    for (let x = 0; x < width; x++) {
+      const alpha = alphas[y * width + x];
+
+      if (alpha > HAZE_HIGH) {
+        solid++;
+      } else if (alpha > HAZE_LOW) {
+        row++;
+      }
+
+      sums[(y + 1) * (width + 1) + x + 1] = sums[y * (width + 1) + x + 1] + row;
+    }
+  }
+
+  let wideHaze = 0;
+
+  for (let p = 0; p < pixelCount; p++) {
+    const alpha = alphas[p];
+
+    if (alpha <= HAZE_LOW || alpha > HAZE_HIGH) {
+      continue;
+    }
+
+    const x = p % width;
+    const y = (p - x) / width;
+    const x0 = Math.max(0, x - radius);
+    const x1 = Math.min(width, x + radius + 1);
+    const y0 = Math.max(0, y - radius);
+    const y1 = Math.min(height, y + radius + 1);
+    const count =
+      sums[y1 * (width + 1) + x1] -
+      sums[y0 * (width + 1) + x1] -
+      sums[y1 * (width + 1) + x0] +
+      sums[y0 * (width + 1) + x0];
+
+    if (count >= WIDE_HAZE_FILL * (x1 - x0) * (y1 - y0)) {
+      wideHaze++;
+    }
+  }
+
+  return wideHaze > MAX_HAZE_RATIO * solid;
 };
 
 /**
@@ -336,7 +443,10 @@ export const removeStampBackground = (
   for (let p = 0; p < pixelCount; p++) {
     const i = p * 4;
     const j = p * 3;
-    const brightness = Math.max(1, 0.299 * paper[j] + 0.587 * paper[j + 1] + 0.114 * paper[j + 2]);
+    const brightness = Math.max(
+      1,
+      0.299 * paper[j] + 0.587 * paper[j + 1] + 0.114 * paper[j + 2],
+    );
     let deficit = 0;
 
     // The largest drop below the paper in any channel, relative to the
@@ -369,7 +479,8 @@ export const removeStampBackground = (
 
   deviations.sort();
 
-  const noise = median + NOISE_FACTOR * deviations[Math.floor(deviations.length / 2)];
+  const noise =
+    median + NOISE_FACTOR * deviations[Math.floor(deviations.length / 2)];
 
   // A busy background (a carpet or a table in the photo, heavy grain) would
   // push the threshold up and wipe out faint ink with it.
@@ -382,6 +493,7 @@ export const removeStampBackground = (
 
   const out = new Uint8ClampedArray(data.length);
   let inkPixels = 0;
+  const alphas = new Float32Array(pixelCount);
 
   for (let p = 0; p < pixelCount; p++) {
     const i = p * 4;
@@ -395,10 +507,15 @@ export const removeStampBackground = (
       inkPixels++;
     }
 
+    alphas[p] = alpha;
+
     for (let c = 0; c < 3; c++) {
       // The pixel's colour as it would look on white paper, and the colour
       // that gives exactly that over white at this transparency.
-      const onWhite = Math.min(255, (data[i + c] / Math.max(1, paper[j + c])) * 255);
+      const onWhite = Math.min(
+        255,
+        (data[i + c] / Math.max(1, paper[j + c])) * 255,
+      );
 
       // Ink keeps the darkness it has in the photo, so it doesn't print
       // lighter than before; its soft edges blend towards the white-paper
@@ -416,7 +533,11 @@ export const removeStampBackground = (
     out[i + 3] = Math.round(alpha * 255);
   }
 
-  if (inkPixels === 0 || inkPixels / pixelCount > MAX_INK_SHARE) {
+  if (
+    inkPixels === 0 ||
+    inkPixels / pixelCount > MAX_INK_SHARE ||
+    hasShadowHaze(alphas, width, height)
+  ) {
     return { data, changed: false };
   }
 
