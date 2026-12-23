@@ -11,15 +11,18 @@
  * much, or when the ink reaches the sheet's or the photo's edge, where part of
  * it may be missing.
  */
+import { cleanStampImage, findInkBounds } from './signature-image-flatten';
 import {
-  cleanStampImage,
+  boxMean,
+  boxOf,
   connectedAreas,
   convexHull,
-  findInkBounds,
+  downscale,
   hullDepth,
   insideHull,
+  luminance,
   weightedBlur,
-} from './signature-image-flatten';
+} from './signature-image-ops';
 
 /** The photo is searched on a copy with this many pixels on its longer side. */
 const WORK_SIDE = 512;
@@ -60,49 +63,6 @@ export type StampSearch = {
   frame: StampFrame | null;
   /** True when the frame can be used without the signer checking it. */
   sure: boolean;
-};
-
-/** The box around pixels given by index. */
-const boxOf = (pixels: number[], w: number) => {
-  const box = { x0: w, y0: Infinity, x1: -1, y1: -1 };
-
-  for (const p of pixels) {
-    const x = p % w;
-    const y = (p - x) / w;
-
-    box.x0 = Math.min(box.x0, x);
-    box.y0 = Math.min(box.y0, y);
-    box.x1 = Math.max(box.x1, x);
-    box.y1 = Math.max(box.y1, y);
-  }
-
-  return box;
-};
-
-const luminance = (r: number, g: number, b: number) => 0.299 * r + 0.587 * g + 0.114 * b;
-
-/** Mean of each pixel's (2r+1)² window, with the window clipped at the borders. */
-const boxMean = (plane: Float32Array, w: number, h: number, r: number) => {
-  const sums = new Float64Array((w + 1) * (h + 1));
-
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      sums[(y + 1) * (w + 1) + x + 1] =
-        plane[y * w + x] + sums[y * (w + 1) + x + 1] + sums[(y + 1) * (w + 1) + x] - sums[y * (w + 1) + x];
-    }
-  }
-
-  return plane.map((_, p) => {
-    const x = p % w;
-    const y = (p - x) / w;
-    const x0 = Math.max(0, x - r);
-    const y0 = Math.max(0, y - r);
-    const x1 = Math.min(w, x + r + 1);
-    const y1 = Math.min(h, y + r + 1);
-    const sum = sums[y1 * (w + 1) + x1] - sums[y0 * (w + 1) + x1] - sums[y1 * (w + 1) + x0] + sums[y0 * (w + 1) + x0];
-
-    return sum / ((x1 - x0) * (y1 - y0));
-  });
 };
 
 /**
@@ -164,24 +124,7 @@ export const findStamp = (data: Uint8ClampedArray, width: number, height: number
   }
 
   // A small copy, box-averaged, then lightly smoothed.
-  const raw = [new Float32Array(w * h), new Float32Array(w * h), new Float32Array(w * h)];
-  const count = new Float32Array(w * h);
-
-  for (let y = 0; y < height; y++) {
-    const sy = Math.floor((y * h) / height) * w;
-
-    for (let x = 0; x < width; x++) {
-      const p = sy + Math.floor((x * w) / width);
-
-      for (let c = 0; c < 3; c++) {
-        raw[c][p] += data[(y * width + x) * 4 + c];
-      }
-
-      count[p]++;
-    }
-  }
-
-  const small = raw.map((plane) => plane.map((v, p) => v / count[p]));
+  const small = downscale(data, width, height, w, h);
   const soft = small.map((plane) => boxMean(plane, w, h, 1));
 
   // Smooth pixels: little texture around them.
@@ -256,8 +199,15 @@ export const findStamp = (data: Uint8ClampedArray, width: number, height: number
 
       return { sheet, colour };
     });
+  // Union-find over the pieces.
   const group = pieces.map((_, i) => i);
-  const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i])));
+  const root = (i: number): number => {
+    if (group[i] !== i) {
+      group[i] = root(group[i]);
+    }
+
+    return group[i];
+  };
 
   for (let i = 0; i < pieces.length; i++) {
     for (let j = i + 1; j < pieces.length; j++) {
@@ -273,7 +223,9 @@ export const findStamp = (data: Uint8ClampedArray, width: number, height: number
 
   const merged = new Map<number, number[]>();
 
-  pieces.forEach((piece, i) => merged.set(root(i), (merged.get(root(i)) ?? []).concat(piece.sheet)));
+  pieces.forEach((piece, i) => {
+    merged.set(root(i), (merged.get(root(i)) ?? []).concat(piece.sheet));
+  });
 
   // For each sheet: the ink it encloses, and any dark mark that reaches its
   // edge from inside (part of that mark may lie beyond the sheet).
