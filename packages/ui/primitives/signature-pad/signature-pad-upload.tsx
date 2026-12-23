@@ -3,15 +3,20 @@ import { SIGNATURE_CANVAS_DPI } from '@documenso/lib/constants/signatures';
 import { AppError } from '@documenso/lib/errors/app-error';
 import { Trans, useLingui } from '@lingui/react/macro';
 import { motion } from 'framer-motion';
-import { UploadCloudIcon, ZoomInIcon, ZoomOutIcon } from 'lucide-react';
+import { CropIcon, UploadCloudIcon, ZoomInIcon, ZoomOutIcon } from 'lucide-react';
 import type { PointerEvent } from 'react';
-import { useRef, useState } from 'react';
+import { lazy, Suspense, useRef, useState } from 'react';
 import { match } from 'ts-pattern';
 
 import { cn } from '../../lib/utils';
+import { Button } from '../button';
 import { useToast } from '../use-toast';
 import { checkSignatureValidity, toTrimmedDataURL } from './helper';
-import { prepareUploadedSignatureImage } from './signature-image-processing';
+import { loadStampPhoto, prepareStampImage } from './signature-image-processing';
+import type { StampCropResult } from './signature-pad-crop-dialog';
+
+// The crop screen and its library load only once someone uploads a photo.
+const SignaturePadCropDialog = lazy(async () => import('./signature-pad-crop-dialog'));
 
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 4;
@@ -26,13 +31,16 @@ const SignatureUploadErrorCode = {
   ImageLoadFailed: 'IMAGE_LOAD_FAILED',
 } as const;
 
+const MAX_FILE_SIZE_MB = 20;
+
 const loadImage = (file: File): Promise<HTMLImageElement> => {
   return new Promise((resolve, reject) => {
     if (!file.type.startsWith('image/')) {
       throw new AppError(SignatureUploadErrorCode.InvalidFileType);
     }
 
-    if (file.size > 5 * 1024 * 1024) {
+    // Phone photos can be large; they are scaled down to 2048 pixels anyway.
+    if (file.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
       throw new AppError(SignatureUploadErrorCode.FileTooLarge);
     }
 
@@ -102,6 +110,18 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
   const [isDragging, setIsDragging] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [isSignatureValid, setIsSignatureValid] = useState<boolean | null>(null);
+
+  /** The uploaded photo, kept so the signer can mark the stamp again. */
+  const $photo = useRef<HTMLCanvasElement | null>(null);
+
+  /** The photo shown on the crop screen, or null when it is closed. */
+  const [photoToMark, setPhotoToMark] = useState<HTMLCanvasElement | null>(null);
+
+  /**
+   * Set when the signer kept the whole photo and the result still carries
+   * marks of the background around the stamp.
+   */
+  const [shouldSuggestMarking, setShouldSuggestMarking] = useState(false);
 
   /**
    * The scale at which the image fits entirely within the canvas while
@@ -288,7 +308,7 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
 
       const description = match(error.code)
         .with(SignatureUploadErrorCode.InvalidFileType, () => t`Please upload a valid image file.`)
-        .with(SignatureUploadErrorCode.FileTooLarge, () => t`The image must be smaller than 5MB.`)
+        .with(SignatureUploadErrorCode.FileTooLarge, () => t`The image must be smaller than 20MB.`)
         .with(
           SignatureUploadErrorCode.InvalidImageDimensions,
           () => t`This image is invalid, please upload a valid image file.`,
@@ -309,9 +329,27 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
       return;
     }
 
-    // Crop photos to the stamp or signature, so the empty paper around it
-    // doesn't make it tiny once placed in the field. Pixels are not changed.
-    $sourceImage.current = prepareUploadedSignatureImage(img);
+    setShouldSuggestMarking(false);
+
+    let photo: HTMLCanvasElement;
+
+    try {
+      photo = loadStampPhoto(img);
+    } catch (err) {
+      // Without a canvas the photo can't be marked or cleaned: use it as it is.
+      console.error(err);
+      $photo.current = null;
+      showImage(img);
+
+      return;
+    }
+
+    // The new photo replaces the current one only when the signer continues.
+    setPhotoToMark(photo);
+  };
+
+  const showImage = (image: HTMLImageElement | HTMLCanvasElement) => {
+    $sourceImage.current = image;
     $transform.current = { zoom: 1, offsetX: 0, offsetY: 0 };
 
     setHasImage(true);
@@ -319,6 +357,23 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
 
     draw();
     commitChange();
+  };
+
+  const onMarked = ({ photo, crop }: StampCropResult) => {
+    $photo.current = photoToMark;
+    setPhotoToMark(null);
+
+    const prepared = prepareStampImage(photo, crop);
+
+    // Only suggest marking when the signer skipped it: after marking, the
+    // check is too often wrong to be worth a message.
+    setShouldSuggestMarking(crop === null && prepared.needsBetterCrop);
+    showImage(prepared.image);
+  };
+
+  const markAgain = () => {
+    setShouldSuggestMarking(false);
+    setPhotoToMark($photo.current);
   };
 
   unsafe_useEffectOnce(() => {
@@ -366,96 +421,157 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
   });
 
   return (
-    <div className={cn('relative h-full w-full', className)}>
-      <canvas
-        data-testid="signature-pad-upload"
-        ref={$el}
-        // No dark-mode colour inversion here, unlike the drawing pad: the
-        // upload is a photo, and inverting it would show a negative.
-        className={cn('h-full w-full', {
-          'cursor-grab': hasImage && !isDragging,
-          'cursor-grabbing': isDragging,
+    <div className={cn('flex flex-col gap-2', className)}>
+      <div
+        className={cn('relative aspect-signature-pad rounded-md border border-border bg-muted/25', {
+          'bg-background': hasImage,
         })}
-        style={{ touchAction: 'none' }}
-        {...props}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerEnd}
-        onPointerCancel={onPointerEnd}
-      />
+      >
+        <canvas
+          data-testid="signature-pad-upload"
+          ref={$el}
+          // No dark-mode colour inversion here, unlike the drawing pad: the
+          // upload is a photo, and inverting it would show a negative.
+          className={cn('h-full w-full', {
+            'cursor-grab': hasImage && !isDragging,
+            'cursor-grabbing': isDragging,
+          })}
+          style={{ touchAction: 'none' }}
+          {...props}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerEnd}
+          onPointerCancel={onPointerEnd}
+        />
 
-      <input ref={$fileInput} type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
+        <input ref={$fileInput} type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
 
-      {hasImage && (
-        <div className="absolute top-2 right-2 flex items-center gap-2">
-          <button
-            type="button"
-            title={t`Zoom out`}
-            disabled={zoom <= MIN_ZOOM}
-            className="rounded-full p-0 text-muted-foreground/60 ring-offset-background hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
-            onClick={() => applyZoom($transform.current.zoom / ZOOM_STEP)}
-          >
-            <ZoomOutIcon className="h-4 w-4" />
-            <span className="sr-only">
-              <Trans>Zoom out</Trans>
+        {hasImage && (
+          <div className="absolute top-2 right-2 flex items-center gap-2">
+            <button
+              type="button"
+              title={t`Zoom out`}
+              disabled={zoom <= MIN_ZOOM}
+              className="rounded-full p-0 text-muted-foreground/60 ring-offset-background hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+              onClick={() => applyZoom($transform.current.zoom / ZOOM_STEP)}
+            >
+              <ZoomOutIcon className="h-4 w-4" />
+              <span className="sr-only">
+                <Trans>Zoom out</Trans>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              title={t`Zoom in`}
+              disabled={zoom >= MAX_ZOOM}
+              className="rounded-full p-0 text-muted-foreground/60 ring-offset-background hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
+              onClick={() => applyZoom($transform.current.zoom * ZOOM_STEP)}
+            >
+              <ZoomInIcon className="h-4 w-4" />
+              <span className="sr-only">
+                <Trans>Zoom in</Trans>
+              </span>
+            </button>
+          </div>
+        )}
+
+        {hasImage && (
+          <div className="absolute right-3 bottom-3 flex gap-2">
+            <button
+              type="button"
+              className="rounded-full p-0 text-[0.688rem] text-muted-foreground/60 ring-offset-background hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => $fileInput.current?.click()}
+            >
+              <Trans>Upload New Image</Trans>
+            </button>
+
+            {$photo.current && (
+              <button
+                type="button"
+                className="rounded-full p-0 text-[0.688rem] text-muted-foreground/60 ring-offset-background hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={markAgain}
+              >
+                <Trans>Mark the stamp</Trans>
+              </button>
+            )}
+          </div>
+        )}
+
+        {isSignatureValid === false && (
+          <div className="absolute bottom-4 left-4 flex gap-2">
+            <span className="text-destructive text-xs">
+              <Trans>Signature is too small</Trans>
             </span>
-          </button>
+          </div>
+        )}
 
-          <button
+        {!hasImage && (
+          <motion.button
             type="button"
-            title={t`Zoom in`}
-            disabled={zoom >= MAX_ZOOM}
-            className="rounded-full p-0 text-muted-foreground/60 ring-offset-background hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40"
-            onClick={() => applyZoom($transform.current.zoom * ZOOM_STEP)}
-          >
-            <ZoomInIcon className="h-4 w-4" />
-            <span className="sr-only">
-              <Trans>Zoom in</Trans>
-            </span>
-          </button>
-        </div>
-      )}
-
-      {hasImage && (
-        <div className="absolute right-3 bottom-3 flex gap-2">
-          <button
-            type="button"
-            className="rounded-full p-0 text-[0.688rem] text-muted-foreground/60 ring-offset-background hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="absolute inset-0 flex h-full w-full items-center justify-center"
+            initial="initial"
+            animate="animate"
+            whileHover="hover"
             onClick={() => $fileInput.current?.click()}
           >
-            <Trans>Upload New Image</Trans>
-          </button>
-        </div>
-      )}
-
-      {isSignatureValid === false && (
-        <div className="absolute bottom-4 left-4 flex gap-2">
-          <span className="text-destructive text-xs">
-            <Trans>Signature is too small</Trans>
-          </span>
-        </div>
-      )}
-
-      {!hasImage && (
-        <motion.button
-          type="button"
-          className="absolute inset-0 flex h-full w-full items-center justify-center"
-          initial="initial"
-          animate="animate"
-          whileHover="hover"
-          onClick={() => $fileInput.current?.click()}
-        >
-          <motion.div>
-            <div className="flex flex-col items-center justify-center text-muted-foreground">
-              <div className="flex flex-col items-center">
-                <UploadCloudIcon className="h-8 w-8" />
-                <span className="font-semibold text-lg">
-                  <Trans>Upload Signature</Trans>
-                </span>
+            <motion.div>
+              <div className="flex flex-col items-center justify-center text-muted-foreground">
+                <div className="flex flex-col items-center">
+                  <UploadCloudIcon className="h-8 w-8" />
+                  <span className="font-semibold text-lg">
+                    <Trans>Upload Signature</Trans>
+                  </span>
+                </div>
               </div>
-            </div>
-          </motion.div>
-        </motion.button>
+            </motion.div>
+          </motion.button>
+        )}
+      </div>
+
+      <div
+        className={cn({
+          'flex flex-col gap-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-950 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-50':
+            shouldSuggestMarking,
+        })}
+      >
+        {/* Always rendered, so screen readers announce the text when it appears. */}
+        <div role="status" className="text-start text-sm">
+          {shouldSuggestMarking && (
+            <>
+              <span className="sr-only">
+                <Trans>Warning:</Trans>{' '}
+              </span>
+              <p className="font-semibold">
+                <Trans>Mark just the stamp</Trans>
+              </p>
+              <p className="mt-1">
+                <Trans>
+                  Some of the photo is left around the stamp, and it may print as a grey smudge. If there is a shadow, a
+                  new photo on white paper, in good light, comes out cleaner.
+                </Trans>
+              </p>
+            </>
+          )}
+        </div>
+
+        {shouldSuggestMarking && (
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Button type="button" className="h-11" onClick={markAgain}>
+              <CropIcon className="me-2 h-4 w-4" aria-hidden="true" />
+              <Trans>Mark the stamp</Trans>
+            </Button>
+            <Button type="button" variant="outline" className="h-11" onClick={() => setShouldSuggestMarking(false)}>
+              <Trans>Use as it is</Trans>
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {photoToMark && (
+        <Suspense fallback={null}>
+          <SignaturePadCropDialog photo={photoToMark} onDone={onMarked} onCancel={() => setPhotoToMark(null)} />
+        </Suspense>
       )}
     </div>
   );

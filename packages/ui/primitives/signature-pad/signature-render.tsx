@@ -1,5 +1,5 @@
 import { isBase64Image, SIGNATURE_CANVAS_DPI } from '@documenso/lib/constants/signatures';
-import { hasTransparentBackground } from '@documenso/lib/utils/signature-image-crop';
+import { hasTransparentBackground } from '@documenso/lib/utils/signature-image-flatten';
 import { useEffect, useRef, useState } from 'react';
 
 import { cn } from '../../lib/utils';
