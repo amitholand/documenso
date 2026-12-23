@@ -279,6 +279,41 @@ describe('cleanStampImage', () => {
 
     expect(opaqueShare(cleanStampImage(data, 268, 209).data, ink)).toBeGreaterThan(0.99);
   });
+
+  it('clears a patterned table (wood grain) along any side of the photo, and keeps the stamp', () => {
+    // Each side as a test of a pixel's position.
+    const sides = [
+      (x: number) => x >= 540,
+      (x: number) => 60 > x,
+      (_: number, y: number) => 50 > y,
+      (_: number, y: number) => y >= 350,
+    ];
+
+    for (const isTable of sides) {
+      const data = createPaper(600, 400);
+      const table = paint(data, 600, isTable, [120, 75, 40]);
+
+      for (const p of table) {
+        // Dark grain lines, like a wooden table.
+        if ((p % 600) % 9 < 3 || Math.floor(p / 600) % 23 < 2) {
+          data.set([60, 35, 18], p * 4);
+        }
+      }
+
+      const ink = drawRing(data, 600, 300, 200, 80);
+      const result = cleanStampImage(data, 600, 400).data;
+
+      expect(table.filter((p) => alphaAt(result, p) > 32).length / table.length).toBeLessThan(0.02);
+      expect(opaqueShare(result, ink)).toBeGreaterThan(0.95);
+    }
+  });
+
+  it('keeps solid ink that runs off the edge of the photo', () => {
+    const data = createPaper(600, 400);
+    const ink = paint(data, 600, (x, y) => x < 220 && y >= 120 && y < 280, [40, 70, 160]);
+
+    expect(opaqueShare(cleanStampImage(data, 600, 400).data, ink)).toBeGreaterThan(0.99);
+  });
 });
 
 describe('findInkBounds', () => {

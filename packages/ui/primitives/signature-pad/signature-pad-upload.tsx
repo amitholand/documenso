@@ -12,7 +12,13 @@ import { cn } from '../../lib/utils';
 import { Button } from '../button';
 import { useToast } from '../use-toast';
 import { checkSignatureValidity, toTrimmedDataURL } from './helper';
-import { loadStampPhoto, prepareStampImage } from './signature-image-processing';
+import {
+  loadStampPhoto,
+  locateStamp,
+  type PreparedStampImage,
+  prepareStampImage,
+  type StampCrop,
+} from './signature-image-processing';
 import type { StampCropResult } from './signature-pad-crop-dialog';
 
 // The crop screen and its library load only once someone uploads a photo.
@@ -114,8 +120,15 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
   /** The uploaded photo, kept so the signer can mark the stamp again. */
   const $photo = useRef<HTMLCanvasElement | null>(null);
 
+  /** The part of it that was used last, so marking again starts there. */
+  const $crop = useRef<StampCrop | null>(null);
+
   /** The photo shown on the crop screen, or null when it is closed. */
-  const [photoToMark, setPhotoToMark] = useState<HTMLCanvasElement | null>(null);
+  const [stampToMark, setStampToMark] = useState<{
+    photo: HTMLCanvasElement;
+    frame: StampCrop | null;
+    preview: PreparedStampImage | null;
+  } | null>(null);
 
   /**
    * Set when the signer kept the whole photo and the result still carries
@@ -344,8 +357,13 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
       return;
     }
 
+    // Look for the stamp first. When it was found with confidence, the signer
+    // only checks the finished stamp; otherwise they check the frame.
+    const search = locateStamp(photo);
+    const preview = search.sure && search.frame ? prepareStampImage(photo, search.frame) : null;
+
     // The new photo replaces the current one only when the signer continues.
-    setPhotoToMark(photo);
+    setStampToMark({ photo, frame: search.frame, preview: preview?.needsBetterCrop ? null : preview });
   };
 
   const showImage = (image: HTMLImageElement | HTMLCanvasElement) => {
@@ -359,11 +377,12 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
     commitChange();
   };
 
-  const onMarked = ({ photo, crop }: StampCropResult) => {
-    $photo.current = photoToMark;
-    setPhotoToMark(null);
+  const onMarked = ({ photo, crop, prepared: found }: StampCropResult) => {
+    $photo.current = stampToMark?.photo ?? null;
+    $crop.current = crop;
+    setStampToMark(null);
 
-    const prepared = prepareStampImage(photo, crop);
+    const prepared = found ?? prepareStampImage(photo, crop);
 
     // Only suggest marking when the signer skipped it: after marking, the
     // check is too often wrong to be worth a message.
@@ -373,7 +392,10 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
 
   const markAgain = () => {
     setShouldSuggestMarking(false);
-    setPhotoToMark($photo.current);
+
+    if ($photo.current) {
+      setStampToMark({ photo: $photo.current, frame: $crop.current, preview: null });
+    }
   };
 
   unsafe_useEffectOnce(() => {
@@ -568,9 +590,15 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
         )}
       </div>
 
-      {photoToMark && (
+      {stampToMark && (
         <Suspense fallback={null}>
-          <SignaturePadCropDialog photo={photoToMark} onDone={onMarked} onCancel={() => setPhotoToMark(null)} />
+          <SignaturePadCropDialog
+            photo={stampToMark.photo}
+            frame={stampToMark.frame}
+            preview={stampToMark.preview}
+            onDone={onMarked}
+            onCancel={() => setStampToMark(null)}
+          />
         </Suspense>
       )}
     </div>
