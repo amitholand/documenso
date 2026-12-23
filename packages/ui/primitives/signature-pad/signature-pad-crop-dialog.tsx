@@ -21,13 +21,15 @@ export type StampCropResult = {
 export type SignaturePadCropDialogProps = {
   photo: HTMLCanvasElement | null;
   onDone: (result: StampCropResult) => void;
+  /** Called when the signer closes the dialog (X, Escape or tapping outside). */
+  onCancel: () => void;
 };
 
 /**
  * Lets the signer mark the stamp on their photo and turn it upright. The frame
  * starts around the whole photo, so continuing without touching it is safe.
  */
-export const SignaturePadCropDialog = ({ photo, onDone }: SignaturePadCropDialogProps) => {
+export const SignaturePadCropDialog = ({ photo, onDone, onCancel }: SignaturePadCropDialogProps) => {
   const [rotation, setRotation] = useState<StampRotation>(0);
   const [crop, setCrop] = useState<PercentCrop>(WHOLE_PHOTO);
 
@@ -65,8 +67,8 @@ export const SignaturePadCropDialog = ({ photo, onDone }: SignaturePadCropDialog
   };
 
   return (
-    // Closing the dialog keeps the photo as marked, so the signer is never stuck.
-    <Dialog open={photo !== null} onOpenChange={(open) => !open && finish()}>
+    // Closing the dialog cancels, as people expect: only Continue uses the photo.
+    <Dialog open={photo !== null} onOpenChange={(open) => !open && onCancel()}>
       <DialogContent position="center" className="max-h-[100dvh] grid-rows-[auto_minmax(0,1fr)_auto]">
         <DialogHeader>
           <DialogTitle>

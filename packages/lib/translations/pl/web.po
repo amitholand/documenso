@@ -14001,8 +14001,8 @@ msgid "The image could not be uploaded. Please try again."
 msgstr "Nie można przesłać grafiki. Spróbuj ponownie."
 
 #: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
-msgid "The image must be smaller than 5MB."
-msgstr "Maksymalny rozmiar grafiki to 5 MB."
+msgid "The image must be smaller than 20MB."
+msgstr "Maksymalny rozmiar grafiki to 20 MB."
 
 #: apps/remix/app/components/general/admin-license-card.tsx
 msgid "The license key has been copied to your clipboard"

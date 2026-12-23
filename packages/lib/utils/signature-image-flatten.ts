@@ -30,14 +30,14 @@ const COARSE_SIDE = 64;
 
 /** A paper pixel is at least this bright compared with the photo's paper... */
 const PAPER_MIN_BRIGHTNESS = 0.35;
+/** ...and its colour (chromaticity) is at most this far from the paper's. */
+const PAPER_MAX_TINT = 0.04;
 /** Below this share of the paper's brightness, an area is ink when its edge is sharp... */
 const DARK_SHARE = 0.65;
 /** ...that is, when brightness jumps by at least this share of the paper's within 4 pixels. */
 const SHARP_EDGE = 0.25;
 /** A dark area with this share of its outline on the photo's edge is a shadow. */
 const SHADOW_EDGE_SHARE = 0.1;
-/** ...and its colour (chromaticity) is at most this far from the paper's. */
-const PAPER_MAX_TINT = 0.04;
 /** With less paper than this (share of the photo), nothing is changed. */
 const MIN_PAPER_SHARE = 0.15;
 /** Pieces of paper at least this big (share of the photo) mark out the page. */
@@ -358,15 +358,12 @@ const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) =
   const weight = Float32Array.from(isPaper);
   const near = weightedBlur(small, weight, w, h, PAPER_BLUR_SIGMA);
   const far = weightedBlur(small, weight, w, h, PAPER_FILL_SIGMA);
+  // Close to paper, the fine estimate; under large areas of ink, the wide one.
   const paperSmall = small.map((_, c) =>
-    near.values[c].map((v, p) => {
-      const t = Math.min(1, near.weights[p] / 0.5);
-
-      return v * t + (far.weights[p] > 0 ? far.values[c][p] : reference[c]) * (1 - t);
-    }),
+    near.values[c].map((v, p) => (near.weights[p] >= 0.5 ? v : far.weights[p] > 0 ? far.values[c][p] : reference[c])),
   );
 
-  // Off the page (outside the outline of the largest piece of paper) there is
+  // Off the page (outside the outline of the pieces of paper) there is
   // no ink, only a desk or table: there the estimate follows the photo's own
   // colour, so that area fades out with the paper.
   const hull = convexHull(paperPieces.flat(), w);

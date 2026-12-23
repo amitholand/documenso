@@ -13996,7 +13996,7 @@ msgid "The image could not be uploaded. Please try again."
 msgstr ""
 
 #: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
-msgid "The image must be smaller than 5MB."
+msgid "The image must be smaller than 20MB."
 msgstr ""
 
 #: apps/remix/app/components/general/admin-license-card.tsx

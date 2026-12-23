@@ -31,13 +31,16 @@ const SignatureUploadErrorCode = {
   ImageLoadFailed: 'IMAGE_LOAD_FAILED',
 } as const;
 
+const MAX_FILE_SIZE_MB = 20;
+
 const loadImage = (file: File): Promise<HTMLImageElement> => {
   return new Promise((resolve, reject) => {
     if (!file.type.startsWith('image/')) {
       throw new AppError(SignatureUploadErrorCode.InvalidFileType);
     }
 
-    if (file.size > 5 * 1024 * 1024) {
+    // Phone photos can be large; they are scaled down to 2048 pixels anyway.
+    if (file.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
       throw new AppError(SignatureUploadErrorCode.FileTooLarge);
     }
 
@@ -305,7 +308,7 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
 
       const description = match(error.code)
         .with(SignatureUploadErrorCode.InvalidFileType, () => t`Please upload a valid image file.`)
-        .with(SignatureUploadErrorCode.FileTooLarge, () => t`The image must be smaller than 5MB.`)
+        .with(SignatureUploadErrorCode.FileTooLarge, () => t`The image must be smaller than 20MB.`)
         .with(
           SignatureUploadErrorCode.InvalidImageDimensions,
           () => t`This image is invalid, please upload a valid image file.`,
@@ -328,17 +331,21 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
 
     setShouldSuggestMarking(false);
 
+    let photo: HTMLCanvasElement;
+
     try {
-      $photo.current = loadStampPhoto(img);
+      photo = loadStampPhoto(img);
     } catch (err) {
       // Without a canvas the photo can't be marked or cleaned: use it as it is.
       console.error(err);
+      $photo.current = null;
       showImage(img);
 
       return;
     }
 
-    setPhotoToMark($photo.current);
+    // The new photo replaces the current one only when the signer continues.
+    setPhotoToMark(photo);
   };
 
   const showImage = (image: HTMLImageElement | HTMLCanvasElement) => {
@@ -353,6 +360,7 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
   };
 
   const onMarked = ({ photo, crop }: StampCropResult) => {
+    $photo.current = photoToMark;
     setPhotoToMark(null);
 
     const prepared = prepareStampImage(photo, crop);
@@ -562,7 +570,7 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
 
       {photoToMark && (
         <Suspense fallback={null}>
-          <SignaturePadCropDialog photo={photoToMark} onDone={onMarked} />
+          <SignaturePadCropDialog photo={photoToMark} onDone={onMarked} onCancel={() => setPhotoToMark(null)} />
         </Suspense>
       )}
     </div>
