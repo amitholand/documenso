@@ -51,6 +51,25 @@ const PAPER_PIECE_SHARE = 0.005;
 /** Darkness below the paper, relative to it, where ink starts and where it is opaque. */
 const INK_START = 0.08;
 const INK_FULL = 0.3;
+/**
+ * A light pen: its darkest ink (this percentile of the pixels, read at least
+ * INK_BORDER_SHARE of the size away from the photo's border and the table) is
+ * less than LIGHT_INK darker than the paper.
+ */
+const INK_PERCENTILE = 0.997;
+const INK_BORDER_SHARE = 0.03;
+const LIGHT_INK = 0.4;
+/** A light pen's clear ink is opaque from this share of its darkest ink... */
+const LIGHT_INK_FULL = 0.6;
+/** ...and is that dark on a 3x3 or 5x5 average too, at least this share of the way. */
+const SEED_SHARE = 0.5;
+/** Next to clear ink, a pixel is faint ink this many noise levels above the paper, and at least MIN_FAINT_INK. */
+const FAINT_INK_NOISE = 3;
+const MIN_FAINT_INK = 0.03;
+/** Faint ink's share of the pen's darkness is raised to this power, so thin lines read more clearly. */
+const FAINT_INK_GAMMA = 0.7;
+/** A light pen is darkened towards LIGHT_INK, by at most this factor. */
+const MAX_INK_STRETCH = 2.5;
 /** Solid ink is deepened by this power, so thin strokes print as dark as before. */
 const INK_DEPTH = 1.3;
 
@@ -241,6 +260,111 @@ export const convexHull = (pixels: number[], w: number) => {
   };
 
   return [...half(points), ...half([...points].reverse())];
+};
+
+/** The value below which a share q of the values (between 0 and 1) lie, to 1/4096. */
+const percentile = (values: Float32Array, q: number, keep?: Uint8Array) => {
+  const bins = new Uint32Array(4096);
+  let count = 0;
+
+  for (let i = 0; i < values.length; i++) {
+    if (!keep || keep[i]) {
+      bins[Math.min(4095, Math.max(0, Math.floor(values[i] * 4096)))]++;
+      count++;
+    }
+  }
+
+  let seen = 0;
+
+  for (let b = 0; b < 4096; b++) {
+    seen += bins[b];
+
+    if (seen > q * (count - 1)) {
+      return (b + 0.5) / 4096;
+    }
+  }
+
+  return 1;
+};
+
+/** A mask grown by r pixels in every direction (a square dilation, run along rows then columns). */
+const grow = (mask: Uint8Array, w: number, h: number, r: number) => {
+  const rows = new Uint8Array(w * h);
+  const out = new Uint8Array(w * h);
+
+  for (let y = 0; y < h; y++) {
+    let last = -Infinity;
+
+    for (let x = 0; x < w + r; x++) {
+      if (x < w && mask[y * w + x]) {
+        last = x;
+      }
+
+      if (x - r >= 0 && x - r < w) {
+        rows[y * w + x - r] = last >= x - 2 * r ? 1 : 0;
+      }
+    }
+  }
+
+  for (let x = 0; x < w; x++) {
+    let last = -Infinity;
+
+    for (let y = 0; y < h + r; y++) {
+      if (y < h && rows[y * w + x]) {
+        last = y;
+      }
+
+      if (y - r >= 0 && y - r < h) {
+        out[(y - r) * w + x] = last >= y - 2 * r ? 1 : 0;
+      }
+    }
+  }
+
+  return out;
+};
+
+/** Mean of each pixel's (2r+1)x(2r+1) window, clipped at the borders: running sums along rows, then columns. */
+const boxMean = (plane: Float32Array, w: number, h: number, r: number) => {
+  const rows = new Float32Array(w * h);
+  const out = new Float32Array(w * h);
+
+  for (let y = 0; y < h; y++) {
+    let sum = 0;
+
+    for (let x = 0; x < w + r; x++) {
+      if (x < w) {
+        sum += plane[y * w + x];
+      }
+
+      if (x - 2 * r - 1 >= 0) {
+        sum -= plane[y * w + x - 2 * r - 1];
+      }
+
+      if (x - r >= 0) {
+        rows[y * w + x - r] = sum / (Math.min(w - 1, x) - Math.max(0, x - 2 * r) + 1);
+      }
+    }
+  }
+
+  for (let x = 0; x < w; x++) {
+    let sum = 0;
+
+    for (let y = 0; y < h + r; y++) {
+      if (y < h) {
+        sum += rows[y * w + x];
+      }
+
+      if (y - 2 * r - 1 >= 0) {
+        sum -= rows[(y - 2 * r - 1) * w + x];
+      }
+
+      if (y - r >= 0) {
+        out[(y - r) * w + x] = sum / (Math.min(h - 1, y) - Math.max(0, y - 2 * r) + 1);
+      }
+    }
+  }
+
+  return out;
 };
 
 /** How far a point lies inside a convex outline (counter-clockwise), in pixels. */
@@ -513,26 +637,126 @@ export const cleanStampImage = (data: Uint8ClampedArray, width: number, height: 
   const out = new Uint8ClampedArray(data.length);
   const solid = new Uint8Array(width * height);
 
-  for (let p = 0; p < width * height; p++) {
-    const i = p * 4;
-    let darkness = 0;
+  // How much darker than the paper each pixel is (its darkest channel).
+  const darkness = new Float32Array(width * height);
 
+  for (let p = 0; p < width * height; p++) {
     for (let c = 0; c < 3; c++) {
-      darkness = Math.max(darkness, 1 - Math.min(1, data[i + c] / Math.max(1, paper[p * 3 + c])));
+      darkness[p] = Math.max(darkness[p], 1 - Math.min(1, data[p * 4 + c] / Math.max(1, paper[p * 3 + c])));
+    }
+  }
+
+  // How faint ink may be depends on the camera noise, measured robustly
+  // (median absolute deviation) on 3x3 and 5x5 averages of the darkness, so
+  // that thin strokes of small photos count as much as wide ones.
+  const faintAt = (r: number) => {
+    const mean = boxMean(darkness, width, height, r);
+    const median = percentile(mean, 0.5);
+    const spread = new Float32Array(mean.length);
+
+    for (let p = 0; p < mean.length; p++) {
+      spread[p] = Math.abs(mean[p] - median);
     }
 
-    const t = offPage[p] ? 0 : Math.min(1, Math.max(0, (darkness - INK_START) / (INK_FULL - INK_START)));
-    const alpha = t * t * (3 - 2 * t);
+    const threshold = Math.max(MIN_FAINT_INK, median + FAINT_INK_NOISE * 1.4826 * percentile(spread, 0.5));
+
+    return { mean, threshold };
+  };
+  const scales = [faintAt(1), faintAt(2)];
+  const isFaintInk = (p: number) => scales.some(({ mean, threshold }) => mean[p] >= threshold);
+  const isClearInk = (p: number, upTo: number) => scales.some(({ mean }) => mean[p] >= SEED_SHARE * upTo);
+
+  // How dark the darkest ink is, read away from the photo's border and from
+  // the table, whose edges are often darker than any ink.
+  const away = Math.max(2, Math.round(INK_BORDER_SHARE * Math.min(width, height)));
+  const nearTable = grow(offPage, width, height, away);
+  const awayFromTable = new Uint8Array(width * height);
+  let awayCount = 0;
+
+  for (let y = away; y < height - away; y++) {
+    for (let x = away; x < width - away; x++) {
+      if (!nearTable[y * width + x]) {
+        awayFromTable[y * width + x] = 1;
+        awayCount++;
+      }
+    }
+  }
+
+  const inkContrast = awayCount > 0 ? percentile(darkness, INK_PERCENTILE, awayFromTable) : 1;
+  const lightInk = inkContrast < LIGHT_INK;
+  // For a light pen, how dark clear ink is is read from the pen itself.
+  const full = lightInk ? Math.min(INK_FULL, Math.max(INK_START + 0.04, LIGHT_INK_FULL * inkContrast)) : INK_FULL;
+  // A light pen is stretched darker (a levels adjustment), so it reads clearly on white.
+  const stretch = Math.min(MAX_INK_STRETCH, Math.max(1, LIGHT_INK / Math.max(inkContrast, 1e-3)));
+  const fade = (d: number, p: number, upTo: number) => {
+    const t = offPage[p] ? 0 : Math.min(1, Math.max(0, (d - INK_START) / (upTo - INK_START)));
+
+    return t * t * (3 - 2 * t);
+  };
+  // Marks not joined to clear ink keep the usual fade, so camera noise doesn't
+  // turn into specks next to a light pen.
+  const opacity = darkness.map((d, p) => fade(d, p, INK_FULL));
+
+  // Hysteresis, as in edge detection: a faint pixel joined to clear ink is
+  // ink too, so light pen strokes don't fall apart.
+  const stack: number[] = [];
+  const joined = new Uint8Array(width * height);
+  // For each joined pixel, the clear ink pixel it was reached from.
+  const source = new Int32Array(width * height).fill(-1);
+
+  // Only for a light pen: dark ink holds together, and there the joining would
+  // only widen the faint lines that shadows leave. Clear ink is dark on the
+  // 5x5 average too, which a noisy pixel alone is not.
+  for (let p = 0; lightInk && p < width * height; p++) {
+    if (fade(darkness[p], p, full) >= 0.5 && isClearInk(p, full)) {
+      opacity[p] = fade(darkness[p], p, full);
+      joined[p] = 1;
+      source[p] = p;
+      stack.push(p);
+    }
+  }
+
+  while (stack.length > 0) {
+    const p = stack.pop() as number;
+    const x = p % width;
+    const y = (p - x) / width;
+
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx;
+        const yy = y + dy;
+        const q = yy * width + xx;
+
+        if (xx >= 0 && yy >= 0 && xx < width && yy < height && !joined[q] && !offPage[q] && isFaintInk(q)) {
+          joined[q] = 1;
+          source[q] = source[p];
+          stack.push(q);
+        }
+      }
+    }
+  }
+
+  for (let p = 0; p < width * height; p++) {
+    const i = p * 4;
+    // Faint ink joined to clear ink takes the colour of that ink, and is as
+    // opaque as it is dark next to it: how much of the pixel the pen covered.
+    const from = source[p] >= 0 && source[p] !== p ? source[p] : p;
+    const weight = from === p ? opacity[p] : 1;
+    const coverage =
+      from === p ? 1 : Math.min(1, scales[0].mean[p] / Math.max(darkness[from], 1e-3)) ** FAINT_INK_GAMMA;
+    const alpha = from === p ? weight : coverage;
 
     for (let c = 0; c < 3; c++) {
-      const original = data[i + c];
-      const onWhite = Math.min(255, (original / Math.max(1, paper[p * 3 + c])) * 255);
+      const original = data[from * 4 + c];
+      const onWhite = Math.min(255, (original / Math.max(1, paper[from * 3 + c])) * 255);
       // Solid ink keeps its darkness from the photo; soft edges fade to white paper.
-      const target = onWhite - alpha * Math.max(0, onWhite - original);
+      const mixed = onWhite - weight * Math.max(0, onWhite - original);
+      const target = joined[p] ? Math.max(0, 255 - stretch * (255 - mixed)) : mixed;
       const deeper = 255 * (target / 255) ** INK_DEPTH;
 
-      // The colour that gives exactly that over white at this opacity.
-      out[i + c] = alpha > 0 ? 255 - (255 - deeper) / alpha : 255;
+      // The colour that gives exactly that over white at this opacity (faint
+      // joined ink keeps the colour of its clear ink, and only fades).
+      out[i + c] = alpha > 0 ? 255 - (255 - deeper) / (from === p ? alpha : 1) : 255;
     }
 
     out[i + 3] = Math.round(alpha * 255);
