@@ -18202,8 +18202,8 @@ msgid "Photograph the stamp on white paper, in good light and without shadows."
 msgstr "צלמו את החותמת על דף לבן, באור טוב ובלי צל."
 
 #: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
-msgid "The background didn't come out clean. A new photo in good light usually helps."
-msgstr "הרקע לא יצא נקי. צילום חדש באור טוב בדרך כלל עוזר."
+msgid "The background didn't come out clean, try another photo."
+msgstr "הרקע לא יצא נקי, כדאי לצלם שוב."
 
 #: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
 msgid "Take another photo"

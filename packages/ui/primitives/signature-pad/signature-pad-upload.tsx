@@ -446,7 +446,7 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
           className="absolute inset-x-2 bottom-2 flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50/95 px-2 py-1.5 text-start text-amber-900 text-xs shadow-sm"
         >
           <span className="flex-1">
-            <Trans>The background didn't come out clean. A new photo in good light usually helps.</Trans>
+            <Trans>The background didn't come out clean, try another photo.</Trans>
           </span>
 
           <button
