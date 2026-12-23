@@ -498,28 +498,6 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
           </div>
         )}
 
-        {hasImage && (
-          <div className="absolute right-3 bottom-3 flex gap-2">
-            <button
-              type="button"
-              className="rounded-full p-0 text-[0.688rem] text-muted-foreground/60 ring-offset-background hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => $fileInput.current?.click()}
-            >
-              <Trans>Upload New Image</Trans>
-            </button>
-
-            {$photo.current && (
-              <button
-                type="button"
-                className="rounded-full p-0 text-[0.688rem] text-muted-foreground/60 ring-offset-background hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                onClick={markAgain}
-              >
-                <Trans>Mark the stamp</Trans>
-              </button>
-            )}
-          </div>
-        )}
-
         {isSignatureValid === false && (
           <div className="absolute bottom-4 left-4 flex gap-2">
             <span className="text-destructive text-xs">
@@ -550,6 +528,29 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
           </motion.button>
         )}
       </div>
+
+      {/* Below the picture, not over it, so they can be read on any photo. */}
+      {hasImage && (
+        <div className="flex flex-wrap gap-x-4 gap-y-1">
+          <button
+            type="button"
+            className="rounded-sm text-muted-foreground text-sm underline underline-offset-4 ring-offset-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => $fileInput.current?.click()}
+          >
+            <Trans>Upload New Image</Trans>
+          </button>
+
+          {$photo.current && (
+            <button
+              type="button"
+              className="rounded-sm text-muted-foreground text-sm underline underline-offset-4 ring-offset-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={markAgain}
+            >
+              <Trans>Mark the stamp</Trans>
+            </button>
+          )}
+        </div>
+      )}
 
       <div
         className={cn({

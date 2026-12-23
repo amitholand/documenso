@@ -314,6 +314,59 @@ describe('cleanStampImage', () => {
 
     expect(opaqueShare(cleanStampImage(data, 600, 400).data, ink)).toBeGreaterThan(0.99);
   });
+  it('keeps a light pen line whole and readable, down to its faintest end', () => {
+    const width = 500;
+    const height = 400;
+    const random = createRandom(7);
+    const noise = () => Math.sqrt(-2 * Math.log(random() + 1e-9)) * Math.cos(2 * Math.PI * random()) * 4;
+    // A thin teal line, 2-3 pixels wide, that fades from 20% to 6% darker than the paper.
+    const line = Array.from({ length: 1000 }, (_, i) => {
+      const t = i / 1000;
+
+      return { x: 60 + 380 * t, y: 80 + 260 * t + 60 * Math.sin(t * 14), darkness: 0.2 - 0.14 * t };
+    });
+    const shade = new Float32Array(width * height);
+
+    for (const { x, y, darkness } of line) {
+      for (let dy = -3; dy <= 3; dy++) {
+        for (let dx = -3; dx <= 3; dx++) {
+          const px = Math.round(x) + dx;
+          const py = Math.round(y) + dy;
+          const cover = Math.max(0, 1 - Math.max(0, Math.hypot(px - x, py - y) - 0.8) / 0.8);
+
+          shade[py * width + px] = Math.max(shade[py * width + px], darkness * cover);
+        }
+      }
+    }
+
+    const data = new Uint8ClampedArray(width * height * 4);
+
+    for (let p = 0; p < width * height; p++) {
+      [196, 222, 226].forEach((paper, c) => {
+        data[p * 4 + c] = paper * (1 - shade[p] * [1.25, 1, 0.95][c]) + noise();
+      });
+      data[p * 4 + 3] = 255;
+    }
+
+    const result = cleanStampImage(data, width, height).data;
+    // How dark a pixel looks on white paper.
+    const shown = (p: number) => (result[p * 4 + 3] / 255) * (1 - Math.min(...result.subarray(p * 4, p * 4 + 3)) / 255);
+    const readable = line.filter(({ x, y }) =>
+      [-1, 0, 1].some((dy) =>
+        [-1, 0, 1].some((dx) => shown((Math.round(y) + dy) * width + Math.round(x) + dx) >= 0.12),
+      ),
+    );
+    const nearLine = (p: number) => {
+      const x = p % width;
+      const y = (p - x) / width;
+
+      return line.some((point) => Math.hypot(point.x - x, point.y - y) <= 5);
+    };
+    const specks = Array.from({ length: width * height }, (_, p) => p).filter((p) => shown(p) >= 0.12 && !nearLine(p));
+
+    expect(readable.length / line.length).toBeGreaterThan(0.95);
+    expect(specks.length).toBe(0);
+  });
 });
 
 describe('findInkBounds', () => {
