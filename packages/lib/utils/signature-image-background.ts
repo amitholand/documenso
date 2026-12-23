@@ -100,6 +100,12 @@ export type StampBackgroundResult = {
   data: Uint8ClampedArray;
   /** False when the image was returned unchanged. */
   changed: boolean;
+  /**
+   * True when the photo was left unchanged because its background couldn't be
+   * cleaned (a busy background, a heavy shadow, very dark paper), so another
+   * photo would likely come out better. False when it needed no cleaning.
+   */
+  notCleanable?: boolean;
 };
 
 /**
@@ -118,8 +124,7 @@ const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) =
   const histogram = new Uint32Array(256);
   const channelHistogram = new Uint32Array(256 * 3);
 
-  const brightnessAt = (i: number) =>
-    Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+  const brightnessAt = (i: number) => Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
 
   for (let by = 0; by < rows; by++) {
     for (let bx = 0; bx < columns; bx++) {
@@ -254,11 +259,7 @@ const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) =
       let best = -1;
       let bestBrightness = -1;
 
-      for (
-        let ny = Math.max(0, by - PAPER_SPREAD_BLOCKS);
-        ny <= Math.min(rows - 1, by + PAPER_SPREAD_BLOCKS);
-        ny++
-      ) {
+      for (let ny = Math.max(0, by - PAPER_SPREAD_BLOCKS); ny <= Math.min(rows - 1, by + PAPER_SPREAD_BLOCKS); ny++) {
         for (
           let nx = Math.max(0, bx - PAPER_SPREAD_BLOCKS);
           nx <= Math.min(columns - 1, bx + PAPER_SPREAD_BLOCKS);
@@ -325,8 +326,7 @@ const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) =
         const d = smooth[(y1 * columns + x0) * 3 + c];
         const e = smooth[(y1 * columns + x1) * 3 + c];
 
-        paper[(y * width + x) * 3 + c] =
-          (a * (1 - tx) + b * tx) * (1 - ty) + (d * (1 - tx) + e * tx) * ty;
+        paper[(y * width + x) * 3 + c] = (a * (1 - tx) + b * tx) * (1 - ty) + (d * (1 - tx) + e * tx) * ty;
       }
     }
   }
@@ -340,9 +340,7 @@ const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) =
  */
 const hasShadowHaze = (alphas: Float32Array, width: number, height: number) => {
   const pixelCount = width * height;
-  const radius = Math.floor(
-    Math.max(MIN_HAZE_WINDOW, Math.min(width, height) * HAZE_WINDOW_SHARE) / 2,
-  );
+  const radius = Math.floor(Math.max(MIN_HAZE_WINDOW, Math.min(width, height) * HAZE_WINDOW_SHARE) / 2);
 
   // A summed-area table of the half-clear pixels, so each square is counted
   // in constant time.
@@ -436,7 +434,7 @@ export const removeStampBackground = (
   paperBrightness /= pixelCount;
 
   if (paperBrightness < MIN_PAPER_BRIGHTNESS) {
-    return { data, changed: false };
+    return { data, changed: false, notCleanable: true };
   }
 
   // The paper's own spread: the median of the lower half of distances, plus
@@ -456,7 +454,7 @@ export const removeStampBackground = (
   // A busy background (a carpet or a table in the photo, heavy grain) would
   // push the threshold up and wipe out faint ink with it.
   if (noise > MAX_NOISE) {
-    return { data, changed: false };
+    return { data, changed: false, notCleanable: true };
   }
 
   const start = Math.max(INK_START, noise);
@@ -501,12 +499,12 @@ export const removeStampBackground = (
     out[i + 3] = Math.round(alpha * 255);
   }
 
-  if (
-    inkPixels === 0 ||
-    inkPixels / pixelCount > MAX_INK_SHARE ||
-    hasShadowHaze(alphas, width, height)
-  ) {
+  if (inkPixels === 0 || inkPixels / pixelCount > MAX_INK_SHARE) {
     return { data, changed: false };
+  }
+
+  if (hasShadowHaze(alphas, width, height)) {
+    return { data, changed: false, notCleanable: true };
   }
 
   return { data: out, changed: true };

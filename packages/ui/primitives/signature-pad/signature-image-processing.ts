@@ -7,6 +7,15 @@ import { findSignatureCropRect, SIGNATURE_ANALYSIS_MAX_SIDE } from '@documenso/l
  */
 const SIGNATURE_OUTPUT_MAX_SIDE = 2048;
 
+export type PreparedSignatureImage = {
+  image: HTMLImageElement | HTMLCanvasElement;
+  /**
+   * True when the paper around the stamp couldn't be cleaned (a busy
+   * background, a heavy shadow), so a new photo would likely come out better.
+   */
+  needsBetterPhoto: boolean;
+};
+
 /**
  * Prepares an uploaded stamp photo for a signature field:
  * - crops it to the stamp, so empty paper around it doesn't make it tiny once
@@ -19,7 +28,9 @@ const SIGNATURE_OUTPUT_MAX_SIDE = 2048;
  * can't be done with confidence, and on any error the image is returned as it
  * is.
  */
-export const prepareUploadedSignatureImage = (image: HTMLImageElement): HTMLImageElement | HTMLCanvasElement => {
+export const prepareUploadedSignatureImage = (image: HTMLImageElement): PreparedSignatureImage => {
+  const asIs: PreparedSignatureImage = { image, needsBetterPhoto: false };
+
   try {
     const analysisScale = Math.min(1, SIGNATURE_ANALYSIS_MAX_SIDE / Math.max(image.width, image.height));
 
@@ -30,7 +41,7 @@ export const prepareUploadedSignatureImage = (image: HTMLImageElement): HTMLImag
     const analysisCtx = analysis.getContext('2d', { willReadFrequently: true });
 
     if (!analysisCtx) {
-      return image;
+      return asIs;
     }
 
     analysisCtx.drawImage(image, 0, 0, analysis.width, analysis.height);
@@ -55,7 +66,7 @@ export const prepareUploadedSignatureImage = (image: HTMLImageElement): HTMLImag
     const croppedCtx = cropped.getContext('2d');
 
     if (!croppedCtx) {
-      return image;
+      return asIs;
     }
 
     croppedCtx.imageSmoothingEnabled = true;
@@ -65,6 +76,8 @@ export const prepareUploadedSignatureImage = (image: HTMLImageElement): HTMLImag
     // Remove the paper around the stamp. When that isn't safe (a busy
     // background, an image that already has a transparent background), the
     // cropped photo is kept as it is.
+    let needsBetterPhoto = false;
+
     try {
       const pixels = croppedCtx.getImageData(0, 0, cropped.width, cropped.height);
       const result = removeStampBackground(pixels.data, cropped.width, cropped.height);
@@ -73,15 +86,17 @@ export const prepareUploadedSignatureImage = (image: HTMLImageElement): HTMLImag
         pixels.data.set(result.data);
         croppedCtx.putImageData(pixels, 0, 0);
       }
+
+      needsBetterPhoto = result.notCleanable === true;
     } catch (err) {
       console.error(err);
     }
 
-    return cropped;
+    return { image: cropped, needsBetterPhoto };
   } catch (err) {
     // Never block an upload because of the crop: fall back to the image as it is.
     console.error(err);
 
-    return image;
+    return asIs;
   }
 };

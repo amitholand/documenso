@@ -41,13 +41,7 @@ const createPaper = (width: number, height: number, shade = 0) => {
 /**
  * Draws a ring of blue ink, like a round stamp, and returns where it is.
  */
-const drawRing = (
-  data: Uint8ClampedArray,
-  width: number,
-  cx: number,
-  cy: number,
-  radius: number,
-) => {
+const drawRing = (data: Uint8ClampedArray, width: number, cx: number, cy: number, radius: number) => {
   const height = data.length / 4 / width;
   const ink: number[] = [];
 
@@ -286,9 +280,50 @@ describe('removeStampBackground', () => {
     expect(visible / ring).toBeGreaterThan(0.9);
   });
 
+  it('says when a photo could not be cleaned, so a retake can be suggested', () => {
+    const width = 200;
+    const height = 140;
+    const random = createRandom(11);
+    const data = new Uint8ClampedArray(width * height * 4);
+
+    // A busy, carpet-like background with no clean paper anywhere.
+    for (let p = 0; p < width * height; p++) {
+      const v = 60 + random() * 160;
+
+      data[p * 4] = v;
+      data[p * 4 + 1] = v * 0.95;
+      data[p * 4 + 2] = v * 0.9;
+      data[p * 4 + 3] = 255;
+    }
+
+    drawRing(data, width, 100, 70, 40);
+
+    const result = removeStampBackground(data, width, height);
+
+    expect(result.changed).toBe(false);
+    expect(result.notCleanable).toBe(true);
+  });
+
+  it('does not suggest a retake for images that need no cleaning', () => {
+    const transparent = new Uint8ClampedArray(40 * 40 * 4);
+    const blank = createPaper(120, 80);
+
+    expect(removeStampBackground(transparent, 40, 40).notCleanable === true).toBe(false);
+    expect(removeStampBackground(blank, 120, 80).notCleanable === true).toBe(false);
+  });
+
+  it('does not suggest a retake when the paper was cleaned', () => {
+    const data = createPaper(240, 160);
+
+    drawRing(data, 240, 120, 80, 50);
+
+    const result = removeStampBackground(data, 240, 160);
+
+    expect(result.changed).toBe(true);
+    expect(result.notCleanable === true).toBe(false);
+  });
+
   it('leaves very small images as they are', () => {
-    expect(removeStampBackground(new Uint8ClampedArray(4 * 4 * 4).fill(255), 4, 4).changed).toBe(
-      false,
-    );
+    expect(removeStampBackground(new Uint8ClampedArray(4 * 4 * 4).fill(255), 4, 4).changed).toBe(false);
   });
 });

@@ -18201,3 +18201,15 @@ msgstr "Powiększ"
 #: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
 msgid "Zoom out"
 msgstr "Pomniejsz"
+
+#: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
+msgid "Photograph the stamp on white paper, in good light and without shadows."
+msgstr ""
+
+#: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
+msgid "The background didn't come out clean. A new photo in good light usually helps."
+msgstr ""
+
+#: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
+msgid "Take another photo"
+msgstr ""

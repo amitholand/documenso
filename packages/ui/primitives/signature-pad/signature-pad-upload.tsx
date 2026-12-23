@@ -3,7 +3,7 @@ import { SIGNATURE_CANVAS_DPI } from '@documenso/lib/constants/signatures';
 import { AppError } from '@documenso/lib/errors/app-error';
 import { Trans, useLingui } from '@lingui/react/macro';
 import { motion } from 'framer-motion';
-import { UploadCloudIcon, ZoomInIcon, ZoomOutIcon } from 'lucide-react';
+import { CameraIcon, UploadCloudIcon, ZoomInIcon, ZoomOutIcon } from 'lucide-react';
 import type { PointerEvent } from 'react';
 import { useRef, useState } from 'react';
 import { match } from 'ts-pattern';
@@ -102,6 +102,12 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
   const [isDragging, setIsDragging] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [isSignatureValid, setIsSignatureValid] = useState<boolean | null>(null);
+
+  /**
+   * Set when the paper around an uploaded stamp couldn't be cleaned, to suggest
+   * another photo. The signer can still use this one.
+   */
+  const [needsBetterPhoto, setNeedsBetterPhoto] = useState(false);
 
   /**
    * The scale at which the image fits entirely within the canvas while
@@ -309,9 +315,12 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
       return;
     }
 
-    // Crop photos to the stamp or signature, so the empty paper around it
-    // doesn't make it tiny once placed in the field. Pixels are not changed.
-    $sourceImage.current = prepareUploadedSignatureImage(img);
+    // Crop photos to the stamp and make the paper around it transparent. When
+    // the paper can't be cleaned, the photo is kept and a retake is suggested.
+    const prepared = prepareUploadedSignatureImage(img);
+
+    $sourceImage.current = prepared.image;
+    setNeedsBetterPhoto(prepared.needsBetterPhoto);
     $transform.current = { zoom: 1, offsetX: 0, offsetY: 0 };
 
     setHasImage(true);
@@ -419,7 +428,7 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
         </div>
       )}
 
-      {hasImage && (
+      {hasImage && !needsBetterPhoto && (
         <div className="absolute right-3 bottom-3 flex gap-2">
           <button
             type="button"
@@ -431,7 +440,27 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
         </div>
       )}
 
-      {isSignatureValid === false && (
+      {hasImage && needsBetterPhoto && (
+        <div
+          aria-live="polite"
+          className="absolute inset-x-2 bottom-2 flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50/95 px-2 py-1.5 text-start text-amber-900 text-xs shadow-sm"
+        >
+          <span className="flex-1">
+            <Trans>The background didn't come out clean. A new photo in good light usually helps.</Trans>
+          </span>
+
+          <button
+            type="button"
+            className="flex shrink-0 items-center gap-1 rounded-md bg-amber-900 px-2 py-1 font-medium text-amber-50 ring-offset-background hover:bg-amber-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => $fileInput.current?.click()}
+          >
+            <CameraIcon className="h-3.5 w-3.5" />
+            <Trans>Take another photo</Trans>
+          </button>
+        </div>
+      )}
+
+      {isSignatureValid === false && !needsBetterPhoto && (
         <div className="absolute bottom-4 left-4 flex gap-2">
           <span className="text-destructive text-xs">
             <Trans>Signature is too small</Trans>
@@ -454,6 +483,9 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
                 <UploadCloudIcon className="h-8 w-8" />
                 <span className="font-semibold text-lg">
                   <Trans>Upload Signature</Trans>
+                </span>
+                <span className="mt-1 max-w-[16rem] px-4 text-xs">
+                  <Trans>Photograph the stamp on white paper, in good light and without shadows.</Trans>
                 </span>
               </div>
             </div>
