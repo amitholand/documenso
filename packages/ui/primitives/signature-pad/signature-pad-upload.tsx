@@ -371,8 +371,11 @@ export const SignaturePadUpload = ({ className, value, onChange, ...props }: Sig
         data-testid="signature-pad-upload"
         ref={$el}
         // No dark-mode colour inversion here, unlike the drawing pad: the
-        // upload is a photo, and inverting it would show a negative.
+        // upload is a photo, and inverting it would show a negative. The
+        // photo's paper is made transparent, so it is shown on white, as it
+        // will look in the document.
         className={cn('h-full w-full', {
+          'bg-white': hasImage,
           'cursor-grab': hasImage && !isDragging,
           'cursor-grabbing': isDragging,
         })}

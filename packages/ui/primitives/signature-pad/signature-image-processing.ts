@@ -1,3 +1,4 @@
+import { removeStampBackground } from '@documenso/lib/utils/signature-image-background';
 import { findSignatureCropRect, SIGNATURE_ANALYSIS_MAX_SIDE } from '@documenso/lib/utils/signature-image-crop';
 
 /**
@@ -7,12 +8,16 @@ import { findSignatureCropRect, SIGNATURE_ANALYSIS_MAX_SIDE } from '@documenso/l
 const SIGNATURE_OUTPUT_MAX_SIDE = 2048;
 
 /**
- * Crops an uploaded stamp or signature photo to the stamp, so empty paper
- * around it doesn't make it tiny once it is placed in a field.
+ * Prepares an uploaded stamp photo for a signature field:
+ * - crops it to the stamp, so empty paper around it doesn't make it tiny once
+ *   it is placed in a field,
+ * - makes the paper around the stamp transparent, so no tinted box of photo
+ *   paper is left around it in the PDF, which turns into grey haze or dots
+ *   when the signed document is printed and scanned.
  *
- * The image's pixels are never changed: colours, faint lines and the paper
- * are kept as photographed. When the stamp can't be found with confidence,
- * the image is returned as it is.
+ * The stamp's own colours and detail are kept. Each step is skipped when it
+ * can't be done with confidence, and on any error the image is returned as it
+ * is.
  */
 export const prepareUploadedSignatureImage = (image: HTMLImageElement): HTMLImageElement | HTMLCanvasElement => {
   try {
@@ -34,15 +39,12 @@ export const prepareUploadedSignatureImage = (image: HTMLImageElement): HTMLImag
 
     const rect = findSignatureCropRect(data, analysis.width, analysis.height);
 
-    if (!rect) {
-      return image;
-    }
-
     // Map the crop back to the original image and cut it at full resolution.
-    const sourceX = Math.max(0, Math.floor(rect.x / analysisScale));
-    const sourceY = Math.max(0, Math.floor(rect.y / analysisScale));
-    const sourceWidth = Math.min(image.width - sourceX, Math.ceil(rect.width / analysisScale));
-    const sourceHeight = Math.min(image.height - sourceY, Math.ceil(rect.height / analysisScale));
+    // Without a crop, the whole image is used.
+    const sourceX = rect ? Math.max(0, Math.floor(rect.x / analysisScale)) : 0;
+    const sourceY = rect ? Math.max(0, Math.floor(rect.y / analysisScale)) : 0;
+    const sourceWidth = rect ? Math.min(image.width - sourceX, Math.ceil(rect.width / analysisScale)) : image.width;
+    const sourceHeight = rect ? Math.min(image.height - sourceY, Math.ceil(rect.height / analysisScale)) : image.height;
 
     const outputScale = Math.min(1, SIGNATURE_OUTPUT_MAX_SIDE / Math.max(sourceWidth, sourceHeight));
 
@@ -59,6 +61,21 @@ export const prepareUploadedSignatureImage = (image: HTMLImageElement): HTMLImag
     croppedCtx.imageSmoothingEnabled = true;
     croppedCtx.imageSmoothingQuality = 'high';
     croppedCtx.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, cropped.width, cropped.height);
+
+    // Remove the paper around the stamp. When that isn't safe (a busy
+    // background, an image that already has a transparent background), the
+    // cropped photo is kept as it is.
+    try {
+      const pixels = croppedCtx.getImageData(0, 0, cropped.width, cropped.height);
+      const result = removeStampBackground(pixels.data, cropped.width, cropped.height);
+
+      if (result.changed) {
+        pixels.data.set(result.data);
+        croppedCtx.putImageData(pixels, 0, 0);
+      }
+    } catch (err) {
+      console.error(err);
+    }
 
     return cropped;
   } catch (err) {
