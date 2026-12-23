@@ -6,10 +6,9 @@
  * the one holding the most ink is taken. The frame is the ink with a margin.
  * Long thin marks that run across most of the sheet (ruled lines) are not ink.
  *
- * The answer says whether it is sure. It is unsure (and the signer should
- * check the frame) when no sheet holds ink, when two sheets hold about as
- * much, or when the ink reaches the sheet's or the photo's edge, where part of
- * it may be missing.
+ * The answer says whether it is sure. It is sure only when the ink stays clear
+ * of the photo's edge and cleaning a wider area around the frame shows no ink
+ * outside it; otherwise the signer checks the frame.
  */
 import { cleanStampImage, findInkBounds } from './signature-image-flatten';
 import {
@@ -46,8 +45,6 @@ const LINE_LENGTH = 0.5;
 /** The frame's margin around the ink: a share of the ink's size, plus pixels of the copy. */
 const MARGIN_SHARE = 0.08;
 const MARGIN_PIXELS = 3;
-/** The second sheet must hold less than this share of the first one's ink. */
-const RUNNER_UP_SHARE = 0.3;
 /** The last check cleans the frame grown by this share of its size, on a copy this big. */
 const AROUND_SHARE = 0.5;
 const AROUND_SIDE = 600;
@@ -293,7 +290,7 @@ export const findStamp = (data: Uint8ClampedArray, width: number, height: number
     return none;
   }
 
-  const [best, runnerUp] = found;
+  const [best] = found;
   const ink = boxOf(best.ink, w);
   const pad = MARGIN_PIXELS + MARGIN_SHARE * Math.max(ink.x1 - ink.x0, ink.y1 - ink.y0);
   const x0 = Math.max(0, Math.floor((ink.x0 - pad) / scale));
@@ -301,16 +298,15 @@ export const findStamp = (data: Uint8ClampedArray, width: number, height: number
   const x1 = Math.min(width, Math.ceil((ink.x1 + 1 + pad) / scale));
   const y1 = Math.min(height, Math.ceil((ink.y1 + 1 + pad) / scale));
 
-  // Nothing dark may reach the sheet's edge from inside, the ink must stay
-  // clear of the photo's edge, and no other sheet may hold as much ink.
+  // Sure when the ink stays clear of the photo's edge (beyond it, part may be
+  // missing) and the cleaning itself finds no ink around the frame: that one
+  // check covers ink reaching past the sheet, a second stamp nearby and
+  // marks left by a busy background.
   const clear = 2;
-  const awayFromEdges =
-    best.reaching < MIN_INK && ink.x0 > clear && ink.y0 > clear && w - 1 - ink.x1 > clear && h - 1 - ink.y1 > clear;
-  const alone = !runnerUp || runnerUp.ink.length < RUNNER_UP_SHARE * best.ink.length;
-
+  const awayFromPhotoEdge = ink.x0 > clear && ink.y0 > clear && w - 1 - ink.x1 > clear && h - 1 - ink.y1 > clear;
   const frame = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
 
-  if (awayFromEdges && alone && noInkAround(data, width, height, frame)) {
+  if (awayFromPhotoEdge && noInkAround(data, width, height, frame)) {
     return { frame, sure: true };
   }
 
