@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from 'vitest';
 
-import { removeStampBackground } from "./signature-image-background";
+import { removeStampBackground } from './signature-image-background';
 
 /**
  * Deterministic pseudo-random numbers, so the noise is the same on every run.
@@ -26,8 +26,7 @@ const createPaper = (width: number, height: number, shade = 0) => {
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4;
-      const light =
-        (1 - shade + shade * (x / width)) * (190 + (random() - 0.5) * 10);
+      const light = (1 - shade + shade * (x / width)) * (190 + (random() - 0.5) * 10);
 
       data[i] = light;
       data[i + 1] = light * 0.98;
@@ -70,8 +69,8 @@ const drawRing = (
 
 const alphaAt = (data: Uint8ClampedArray, p: number) => data[p * 4 + 3];
 
-describe("removeStampBackground", () => {
-  it("makes the paper transparent and keeps the ink opaque", () => {
+describe('removeStampBackground', () => {
+  it('makes the paper transparent and keeps the ink opaque', () => {
     const width = 300;
     const height = 200;
     const data = createPaper(width, height);
@@ -82,13 +81,7 @@ describe("removeStampBackground", () => {
     expect(result.changed).toBe(true);
 
     // Paper in the corners and in the middle of the ring is gone.
-    for (const p of [
-      0,
-      width - 1,
-      (height - 1) * width,
-      100 * width + 150,
-      20 * width + 20,
-    ]) {
+    for (const p of [0, width - 1, (height - 1) * width, 100 * width + 150, 20 * width + 20]) {
       expect(alphaAt(result.data, p)).toBe(0);
     }
 
@@ -98,7 +91,7 @@ describe("removeStampBackground", () => {
     expect(opaqueInk / ink.length).toBeGreaterThan(0.9);
   });
 
-  it("keeps the colour of the ink, and never makes it lighter", () => {
+  it('keeps the colour of the ink, and never makes it lighter', () => {
     const width = 300;
     const height = 200;
     const data = createPaper(width, height);
@@ -125,7 +118,7 @@ describe("removeStampBackground", () => {
     }
   });
 
-  it("removes paper that is shaded across the photo", () => {
+  it('removes paper that is shaded across the photo', () => {
     const width = 300;
     const height = 200;
     const data = createPaper(width, height, 0.4);
@@ -153,7 +146,7 @@ describe("removeStampBackground", () => {
     expect(leftover / paper).toBeLessThan(0.01);
   });
 
-  it("never changes the image it is given", () => {
+  it('never changes the image it is given', () => {
     const width = 200;
     const height = 150;
     const data = createPaper(width, height);
@@ -167,7 +160,7 @@ describe("removeStampBackground", () => {
     expect(data).toEqual(before);
   });
 
-  it("leaves an image that already has a transparent background as it is", () => {
+  it('leaves an image that already has a transparent background as it is', () => {
     const width = 100;
     const height = 100;
     const data = new Uint8ClampedArray(width * height * 4);
@@ -183,16 +176,14 @@ describe("removeStampBackground", () => {
     expect(result.data).toBe(data);
   });
 
-  it("leaves a photo of blank paper as it is", () => {
+  it('leaves a photo of blank paper as it is', () => {
     const width = 200;
     const height = 150;
 
-    expect(
-      removeStampBackground(createPaper(width, height), width, height).changed,
-    ).toBe(false);
+    expect(removeStampBackground(createPaper(width, height), width, height).changed).toBe(false);
   });
 
-  it("leaves an image that is mostly ink as it is", () => {
+  it('leaves an image that is mostly ink as it is', () => {
     const width = 100;
     const height = 100;
     const data = createPaper(width, height);
@@ -210,7 +201,7 @@ describe("removeStampBackground", () => {
     expect(removeStampBackground(data, width, height).changed).toBe(false);
   });
 
-  it("never leaves a hand shadow as a grey smear", () => {
+  it('never leaves a hand shadow as a grey smear', () => {
     const width = 300;
     const height = 200;
     const data = createPaper(width, height);
@@ -219,10 +210,7 @@ describe("removeStampBackground", () => {
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         const i = (y * width + x) * 4;
-        const edge = Math.min(
-          1,
-          Math.max(0, (y - 90 - 20 * Math.sin(x / 40)) / 30),
-        );
+        const edge = Math.min(1, Math.max(0, (y - 90 - 20 * Math.sin(x / 40)) / 30));
         const dim = 1 - 0.45 * edge;
 
         data[i] *= dim;
@@ -254,7 +242,7 @@ describe("removeStampBackground", () => {
     }
   });
 
-  it("keeps a faded stamp", () => {
+  it('keeps a faded stamp', () => {
     const width = 240;
     const height = 160;
     const data = createPaper(width, height);
@@ -298,10 +286,9 @@ describe("removeStampBackground", () => {
     expect(visible / ring).toBeGreaterThan(0.9);
   });
 
-  it("leaves very small images as they are", () => {
-    expect(
-      removeStampBackground(new Uint8ClampedArray(4 * 4 * 4).fill(255), 4, 4)
-        .changed,
-    ).toBe(false);
+  it('leaves very small images as they are', () => {
+    expect(removeStampBackground(new Uint8ClampedArray(4 * 4 * 4).fill(255), 4, 4).changed).toBe(
+      false,
+    );
   });
 });

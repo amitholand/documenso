@@ -21,7 +21,7 @@
  * that already have a transparent background are returned unchanged.
  */
 
-import { hasTransparentBackground } from "./signature-image-crop";
+import { hasTransparentBackground } from './signature-image-crop';
 
 /**
  * The paper is estimated in square blocks of this share of the image's
@@ -105,15 +105,8 @@ export type StampBackgroundResult = {
 /**
  * Estimates the paper's colour for every pixel, per channel.
  */
-const estimatePaper = (
-  data: Uint8ClampedArray,
-  width: number,
-  height: number,
-) => {
-  const block = Math.max(
-    MIN_BLOCK_PIXELS,
-    Math.round(Math.min(width, height) * BLOCK_SHARE),
-  );
+const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) => {
+  const block = Math.max(MIN_BLOCK_PIXELS, Math.round(Math.min(width, height) * BLOCK_SHARE));
   const columns = Math.ceil(width / block);
   const rows = Math.ceil(height / block);
 
@@ -196,9 +189,7 @@ const estimatePaper = (
   // ink (a solid part of the stamp), not shaded paper: fill it from the
   // nearest blocks that do show paper.
   const blockBrightness = (k: number) =>
-    0.299 * blockPaper[k * 3] +
-    0.587 * blockPaper[k * 3 + 1] +
-    0.114 * blockPaper[k * 3 + 2];
+    0.299 * blockPaper[k * 3] + 0.587 * blockPaper[k * 3 + 1] + 0.114 * blockPaper[k * 3 + 2];
 
   let brightest = 0;
 
@@ -233,15 +224,8 @@ const estimatePaper = (
           [bx, by - 1],
           [bx, by + 1],
         ]) {
-          if (
-            nx >= 0 &&
-            ny >= 0 &&
-            nx < columns &&
-            ny < rows &&
-            valid[ny * columns + nx] === 1
-          ) {
-            for (let c = 0; c < 3; c++)
-              sum[c] += blockPaper[(ny * columns + nx) * 3 + c];
+          if (nx >= 0 && ny >= 0 && nx < columns && ny < rows && valid[ny * columns + nx] === 1) {
+            for (let c = 0; c < 3; c++) sum[c] += blockPaper[(ny * columns + nx) * 3 + c];
             n++;
           }
         }
@@ -281,8 +265,7 @@ const estimatePaper = (
           nx++
         ) {
           const n = (ny * columns + nx) * 3;
-          const brightness =
-            blockPaper[n] + blockPaper[n + 1] + blockPaper[n + 2];
+          const brightness = blockPaper[n] + blockPaper[n + 1] + blockPaper[n + 2];
 
           if (brightness > bestBrightness) {
             bestBrightness = brightness;
@@ -309,16 +292,8 @@ const estimatePaper = (
         let sum = 0;
         let n = 0;
 
-        for (
-          let ny = Math.max(0, by - 1);
-          ny <= Math.min(rows - 1, by + 1);
-          ny++
-        ) {
-          for (
-            let nx = Math.max(0, bx - 1);
-            nx <= Math.min(columns - 1, bx + 1);
-            nx++
-          ) {
+        for (let ny = Math.max(0, by - 1); ny <= Math.min(rows - 1, by + 1); ny++) {
+          for (let nx = Math.max(0, bx - 1); nx <= Math.min(columns - 1, bx + 1); nx++) {
             sum += spread[(ny * columns + nx) * 3 + c];
             n++;
           }
@@ -443,10 +418,7 @@ export const removeStampBackground = (
   for (let p = 0; p < pixelCount; p++) {
     const i = p * 4;
     const j = p * 3;
-    const brightness = Math.max(
-      1,
-      0.299 * paper[j] + 0.587 * paper[j + 1] + 0.114 * paper[j + 2],
-    );
+    const brightness = Math.max(1, 0.299 * paper[j] + 0.587 * paper[j + 1] + 0.114 * paper[j + 2]);
     let deficit = 0;
 
     // The largest drop below the paper in any channel, relative to the
@@ -479,8 +451,7 @@ export const removeStampBackground = (
 
   deviations.sort();
 
-  const noise =
-    median + NOISE_FACTOR * deviations[Math.floor(deviations.length / 2)];
+  const noise = median + NOISE_FACTOR * deviations[Math.floor(deviations.length / 2)];
 
   // A busy background (a carpet or a table in the photo, heavy grain) would
   // push the threshold up and wipe out faint ink with it.
@@ -512,10 +483,7 @@ export const removeStampBackground = (
     for (let c = 0; c < 3; c++) {
       // The pixel's colour as it would look on white paper, and the colour
       // that gives exactly that over white at this transparency.
-      const onWhite = Math.min(
-        255,
-        (data[i + c] / Math.max(1, paper[j + c])) * 255,
-      );
+      const onWhite = Math.min(255, (data[i + c] / Math.max(1, paper[j + c])) * 255);
 
       // Ink keeps the darkness it has in the photo, so it doesn't print
       // lighter than before; its soft edges blend towards the white-paper
