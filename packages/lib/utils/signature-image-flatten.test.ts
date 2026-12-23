@@ -54,6 +54,32 @@ const drawRing = (data: Uint8ClampedArray, width: number, cx: number, cy: number
   return ink;
 };
 
+/** Fills pixels that `inside` picks with ink of the given colour, and returns them. */
+const paint = (
+  data: Uint8ClampedArray,
+  width: number,
+  inside: (x: number, y: number) => boolean,
+  colour: [number, number, number],
+) => {
+  const height = data.length / 4 / width;
+  const ink: number[] = [];
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (inside(x, y)) {
+        data.set(colour, (y * width + x) * 4);
+        ink.push(y * width + x);
+      }
+    }
+  }
+
+  return ink;
+};
+
+/** Share of the given pixels that stay opaque. */
+const opaqueShare = (data: Uint8ClampedArray, pixels: number[]) =>
+  pixels.filter((p) => alphaAt(data, p) > 200).length / pixels.length;
+
 const alphaAt = (data: Uint8ClampedArray, pixel: number) => data[pixel * 4 + 3];
 
 describe('cleanStampImage', () => {
@@ -178,6 +204,80 @@ describe('cleanStampImage', () => {
     const result = cleanStampImage(data, width, height);
 
     expect(result.needsBetterPhoto).toBe(true);
+  });
+
+  it('keeps solid ink of any size, like a filled logo or a wide bar', () => {
+    for (const barWidth of [20, 120, 500]) {
+      const data = createPaper(800, 400);
+      const ink = paint(data, 800, (x, y) => x >= 150 && x < 150 + barWidth && y >= 100 && y < 300, [40, 70, 160]);
+
+      expect(opaqueShare(cleanStampImage(data, 800, 400).data, ink)).toBeGreaterThan(0.99);
+    }
+  });
+
+  it('keeps a filled block, and clears the paper-coloured letters inside it', () => {
+    const data = createPaper(600, 400);
+    const isLetter = (x: number, y: number) => y >= 180 && y < 220 && x % 60 < 30 && x >= 150 && x < 450;
+    const block = paint(
+      data,
+      600,
+      (x, y) => x >= 100 && x < 500 && y >= 100 && y < 300 && !isLetter(x, y),
+      [160, 40, 50],
+    );
+    const letters = Array.from({ length: 600 * 400 }, (_, p) => p).filter((p) =>
+      isLetter(p % 600, Math.floor(p / 600)),
+    );
+    const result = cleanStampImage(data, 600, 400).data;
+
+    expect(opaqueShare(result, block)).toBeGreaterThan(0.99);
+    expect(letters.every((p) => alphaAt(result, p) < 32)).toBe(true);
+  });
+
+  it("keeps black and dark grey ink, which has the paper's tint", () => {
+    for (const grey of [30, 75]) {
+      const data = createPaper(500, 500);
+      const ink = paint(data, 500, (x, y) => Math.hypot(x - 250, y - 250) < 160, [grey, grey * 0.98, grey * 0.94]);
+
+      expect(opaqueShare(cleanStampImage(data, 500, 500).data, ink)).toBeGreaterThan(0.99);
+    }
+  });
+
+  it('keeps very bold lettering', () => {
+    const data = createPaper(900, 300);
+    const ink = paint(data, 900, (x, y) => y >= 60 && y < 240 && x >= 100 && x < 800 && x % 140 < 70, [90, 30, 110]);
+
+    expect(opaqueShare(cleanStampImage(data, 900, 300).data, ink)).toBeGreaterThan(0.99);
+  });
+
+  it('removes a hard shadow that comes in from the edge of the photo, leaving at most a faint line', () => {
+    const data = createPaper(600, 400);
+
+    for (let p = 0; p < 600 * 400; p++) {
+      if (p % 600 > 400 - Math.floor(p / 600) / 2) {
+        for (let c = 0; c < 3; c++) {
+          data[p * 4 + c] *= 0.55;
+        }
+      }
+    }
+
+    const ink = drawRing(data, 600, 250, 200, 90);
+    const result = cleanStampImage(data, 600, 400).data;
+    const isInk = new Set(ink);
+    const leftover = Array.from({ length: 600 * 400 }, (_, p) => p).filter(
+      (p) => !isInk.has(p) && alphaAt(result, p) > 64,
+    );
+    const awayFromShadowEdge = leftover.filter((p) => Math.abs((p % 600) - (400 - Math.floor(p / 600) / 2)) > 8);
+
+    expect(leftover.length / (600 * 400)).toBeLessThan(0.02);
+    expect(awayFromShadowEdge.length / (600 * 400)).toBeLessThan(0.002);
+    expect(opaqueShare(result, ink)).toBeGreaterThan(0.95);
+  });
+
+  it('keeps the ink at the bottom of an image whose size is not a round number', () => {
+    const data = createPaper(268, 209);
+    const ink = paint(data, 268, (x, y) => y >= 185 && y < 195 && x >= 40 && x < 228, [30, 50, 120]);
+
+    expect(opaqueShare(cleanStampImage(data, 268, 209).data, ink)).toBeGreaterThan(0.99);
   });
 });
 

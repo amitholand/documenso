@@ -1,47 +1,60 @@
 /**
- * Removes the paper from a photo of a stamp, so only the ink is left on a
- * transparent background.
+ * Removes the paper from a photo of a stamp, so only the ink is left.
  *
- * This is the usual flat-field correction used for scanned documents: the
- * paper's colour is estimated everywhere from a small, smoothed copy of the
- * photo (a median filter removes the ink, a blur removes the grain), and each
- * pixel is divided by it. What stays darker than the paper is ink. Its
- * darkness becomes its opacity, and its own colour is kept.
+ * This is flat-field correction, as used for scanned documents: estimate the
+ * paper's colour at every pixel, divide the photo by it, and treat whatever
+ * stays darker than the paper as ink, keeping its colour.
+ *
+ * The paper is estimated only from pixels that look like paper, on a small
+ * copy, and filled in under the ink from the paper around it (normalised
+ * convolution), so solid ink of any size is never taken for paper. A pixel
+ * looks like paper when it has the paper's tint (a shadow dims the paper but
+ * keeps its tint), is not much darker than the paper around it, and is not
+ * part of a dark area with a sharp edge (black or grey ink). Outside the
+ * page's outline (a desk or table) the estimate follows the photo itself, so
+ * that area fades out with the paper. Without enough paper, nothing changes.
  *
  * The function is pure, so it runs the same in the browser and in tests.
  */
 
-/** The paper is estimated on a copy this many times smaller. */
-const PAPER_SCALE = 8;
-/** Median filter over the small copy, in pixels (removes the ink). */
-const PAPER_MEDIAN_RADIUS = 3;
-/** Blur over the small copy (removes grain and JPEG blocks). */
+/** The paper is estimated on a copy with this many pixels on its longer side. */
+const WORK_SIDE = 256;
+/** Smoothing of the paper estimate, in pixels of the small copy. */
 const PAPER_BLUR_SIGMA = 3;
+/** Wider smoothing, to fill in the paper under large areas of ink. */
+const PAPER_FILL_SIGMA = 16;
+/** Median window for areas that follow their own colour (a desk), in small pixels. */
+const MEDIAN_RADIUS = 3;
+/** Size of the copy on which a pixel is compared with the paper around it. */
+const COARSE_SIDE = 64;
 
-/**
- * Darkness below the paper, relative to it, where ink starts to show and
- * where it is fully opaque.
- */
+/** A paper pixel is at least this bright compared with the photo's paper... */
+const PAPER_MIN_BRIGHTNESS = 0.35;
+/** Below this share of the paper's brightness, an area is ink when its edge is sharp... */
+const DARK_SHARE = 0.65;
+/** ...that is, when brightness jumps by at least this share of the paper's within 4 pixels. */
+const SHARP_EDGE = 0.25;
+/** A dark area with this share of its outline on the photo's edge is a shadow. */
+const SHADOW_EDGE_SHARE = 0.1;
+/** ...and its colour (chromaticity) is at most this far from the paper's. */
+const PAPER_MAX_TINT = 0.04;
+/** With less paper than this (share of the photo), nothing is changed. */
+const MIN_PAPER_SHARE = 0.15;
+/** Pieces of paper at least this big (share of the photo) mark out the page. */
+const PAPER_PIECE_SHARE = 0.005;
+
+/** Darkness below the paper, relative to it, where ink starts and where it is opaque. */
 const INK_START = 0.08;
 const INK_FULL = 0.3;
-
-/**
- * Solid ink is deepened by this power, so thin strokes don't print lighter on
- * white than they did on the grey paper of the photo.
- */
+/** Solid ink is deepened by this power, so thin strokes print as dark as before. */
 const INK_DEPTH = 1.3;
 
-/**
- * A clean result has its ink in a few large marks. Shadows, a table or a
- * busy background leave many tiny marks around them. More tiny marks than
- * this, per million pixels, means the photo didn't come out clean.
- */
+/** More tiny marks than this per million pixels means the result isn't clean. */
 const MAX_STRAY_MARKS_PER_MEGAPIXEL = 300;
 /** A mark smaller than this share of the largest one counts as tiny. */
 const STRAY_MARK_SHARE = 0.02;
 
 const MIN_SIDE = 16;
-
 /** Opacity below which a pixel is too faint to show in print. */
 const VISIBLE_ALPHA = 32;
 
@@ -73,170 +86,123 @@ export const hasTransparentBackground = (data: Uint8ClampedArray) => {
   return pixels > 0 && transparent / pixels > 0.01;
 };
 
-const median = (values: Float32Array, count: number) => {
-  const window = values.subarray(0, count).sort();
+const luminance = (r: number, g: number, b: number) => 0.299 * r + 0.587 * g + 0.114 * b;
 
-  return window[count >> 1];
-};
-
-/** The paper's colour at every pixel, three channels a pixel. */
-const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) => {
-  const w = Math.max(1, Math.floor(width / PAPER_SCALE));
-  const h = Math.max(1, Math.floor(height / PAPER_SCALE));
-  const stepX = width / w;
-  const stepY = height / h;
-
-  const small = [new Float32Array(w * h), new Float32Array(w * h), new Float32Array(w * h)];
-
-  // Box-average down to the small copy.
-  for (let y = 0; y < h; y++) {
-    const y0 = Math.floor(y * stepY);
-    const y1 = Math.floor((y + 1) * stepY);
-
-    for (let x = 0; x < w; x++) {
-      const x0 = Math.floor(x * stepX);
-      const x1 = Math.floor((x + 1) * stepX);
-      const sum = [0, 0, 0];
-
-      for (let yy = y0; yy < y1; yy++) {
-        for (let xx = x0; xx < x1; xx++) {
-          const i = (yy * width + xx) * 4;
-
-          sum[0] += data[i];
-          sum[1] += data[i + 1];
-          sum[2] += data[i + 2];
-        }
-      }
-
-      const count = (y1 - y0) * (x1 - x0);
-
-      for (let c = 0; c < 3; c++) {
-        small[c][y * w + x] = sum[c] / count;
-      }
-    }
-  }
-
-  const r = PAPER_MEDIAN_RADIUS;
-  const window = new Float32Array((2 * r + 1) ** 2);
-  const blurRadius = Math.ceil(3 * PAPER_BLUR_SIGMA);
-  const kernel = Array.from({ length: 2 * blurRadius + 1 }, (_, k) =>
-    Math.exp(-((k - blurRadius) ** 2) / (2 * PAPER_BLUR_SIGMA ** 2)),
-  );
-  const kernelSum = kernel.reduce((a, b) => a + b, 0);
-  const clampX = (x: number) => Math.min(w - 1, Math.max(0, x));
-  const clampY = (y: number) => Math.min(h - 1, Math.max(0, y));
-
-  const paperSmall = small.map((channel) => {
-    // Median: removes the ink, which is smaller than the window.
-    const med = new Float32Array(w * h);
-
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        let n = 0;
-
-        for (let dy = -r; dy <= r; dy++) {
-          for (let dx = -r; dx <= r; dx++) {
-            window[n++] = channel[clampY(y + dy) * w + clampX(x + dx)];
-          }
-        }
-
-        med[y * w + x] = median(window, n);
-      }
-    }
-
-    // Gaussian blur, horizontally then vertically.
-    const across = new Float32Array(w * h);
+/** Gaussian blur of one or more planes, weighted: blur(value × weight) / blur(weight). */
+const weightedBlur = (planes: Float32Array[], weight: Float32Array, w: number, h: number, sigma: number) => {
+  const radius = Math.ceil(3 * sigma);
+  const kernel = Array.from({ length: 2 * radius + 1 }, (_, k) => Math.exp(-((k - radius) ** 2) / (2 * sigma ** 2)));
+  const pass = (src: Float32Array, horizontal: boolean) => {
     const out = new Float32Array(w * h);
 
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         let sum = 0;
 
-        for (let k = -blurRadius; k <= blurRadius; k++) {
-          sum += med[y * w + clampX(x + k)] * kernel[k + blurRadius];
+        for (let k = -radius; k <= radius; k++) {
+          const xx = horizontal ? Math.min(w - 1, Math.max(0, x + k)) : x;
+          const yy = horizontal ? y : Math.min(h - 1, Math.max(0, y + k));
+
+          sum += src[yy * w + xx] * kernel[k + radius];
         }
 
-        across[y * w + x] = sum / kernelSum;
-      }
-    }
-
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        let sum = 0;
-
-        for (let k = -blurRadius; k <= blurRadius; k++) {
-          sum += across[clampY(y + k) * w + x] * kernel[k + blurRadius];
-        }
-
-        out[y * w + x] = sum / kernelSum;
+        out[y * w + x] = sum;
       }
     }
 
     return out;
+  };
+  const blur = (src: Float32Array) => pass(pass(src, true), false);
+  const weights = blur(weight);
+
+  const values = planes.map((plane) => {
+    const weighted = new Float32Array(w * h);
+
+    for (let p = 0; p < w * h; p++) {
+      weighted[p] = plane[p] * weight[p];
+    }
+
+    return blur(weighted).map((v, p) => (weights[p] > 0 ? v / weights[p] : 0));
   });
 
-  // Scale back up, bilinearly.
-  const paper = new Float32Array(width * height * 3);
+  return { values, weights };
+};
 
-  for (let y = 0; y < height; y++) {
-    const fy = Math.min(h - 1, Math.max(0, (y + 0.5) / stepY - 0.5));
-    const y0 = Math.floor(fy);
-    const y1 = Math.min(h - 1, y0 + 1);
-    const ty = fy - y0;
+const medianFilter = (plane: Float32Array, w: number, h: number, r: number) => {
+  const out = new Float32Array(w * h);
+  const window = new Float32Array((2 * r + 1) ** 2);
 
-    for (let x = 0; x < width; x++) {
-      const fx = Math.min(w - 1, Math.max(0, (x + 0.5) / stepX - 0.5));
-      const x0 = Math.floor(fx);
-      const x1 = Math.min(w - 1, x0 + 1);
-      const tx = fx - x0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let n = 0;
 
-      for (let c = 0; c < 3; c++) {
-        const p = paperSmall[c];
-        const top = p[y0 * w + x0] * (1 - tx) + p[y0 * w + x1] * tx;
-        const bottom = p[y1 * w + x0] * (1 - tx) + p[y1 * w + x1] * tx;
-
-        paper[(y * width + x) * 3 + c] = top * (1 - ty) + bottom * ty;
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          window[n++] = plane[Math.min(h - 1, Math.max(0, y + dy)) * w + Math.min(w - 1, Math.max(0, x + dx))];
+        }
       }
+
+      out[y * w + x] = window.subarray(0, n).sort()[n >> 1];
     }
   }
 
-  return paper;
+  return out;
 };
 
-/**
- * Counts the tiny opaque marks, compared with the size of the image. Ink
- * forms a few large marks; a shadow or a busy background leaves many tiny
- * ones.
- */
-const countStrayMarks = (alpha: Uint8Array, width: number, height: number) => {
-  const seen = new Uint8Array(width * height);
-  const stack: number[] = [];
-  const areas: number[] = [];
+/** Median of a plane over a wide window (about a tenth of the photo), at full size. */
+const coarseMedian = (plane: Float32Array, w: number, h: number) => {
+  const f = Math.max(1, Math.round(Math.max(w, h) / COARSE_SIDE));
+  const cw = Math.ceil(w / f);
+  const ch = Math.ceil(h / f);
+  const coarse = new Float32Array(cw * ch);
+  const count = new Float32Array(cw * ch);
 
-  for (let start = 0; start < alpha.length; start++) {
-    if (alpha[start] <= 127 || seen[start]) {
+  for (let p = 0; p < w * h; p++) {
+    const q = Math.floor(Math.floor(p / w) / f) * cw + Math.floor((p % w) / f);
+
+    coarse[q] += plane[p];
+    count[q]++;
+  }
+
+  const median = medianFilter(
+    coarse.map((v, q) => v / count[q]),
+    cw,
+    ch,
+    MEDIAN_RADIUS,
+  );
+
+  return plane.map((_, p) => median[Math.floor(Math.floor(p / w) / f) * cw + Math.floor((p % w) / f)]);
+};
+
+/** Connected areas of `mask` (8-neighbours), each as its pixels. */
+const connectedAreas = (mask: Uint8Array, w: number, h: number) => {
+  const seen = new Uint8Array(w * h);
+  const areas: number[][] = [];
+
+  for (let start = 0; start < w * h; start++) {
+    if (!mask[start] || seen[start]) {
       continue;
     }
 
-    let area = 0;
+    const area: number[] = [];
+    const stack = [start];
 
     seen[start] = 1;
-    stack.push(start);
 
     while (stack.length > 0) {
       const p = stack.pop() as number;
-      const x = p % width;
-      const y = (p - x) / width;
+      const x = p % w;
+      const y = (p - x) / w;
 
-      area++;
+      area.push(p);
 
       for (let dy = -1; dy <= 1; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
           const xx = x + dx;
           const yy = y + dy;
-          const q = yy * width + xx;
+          const q = yy * w + xx;
 
-          if (xx >= 0 && yy >= 0 && xx < width && yy < height && alpha[q] > 127 && !seen[q]) {
+          if (xx >= 0 && yy >= 0 && xx < w && yy < h && mask[q] && !seen[q]) {
             seen[q] = 1;
             stack.push(q);
           }
@@ -247,9 +213,201 @@ const countStrayMarks = (alpha: Uint8Array, width: number, height: number) => {
     areas.push(area);
   }
 
-  const largest = Math.max(0, ...areas);
+  return areas;
+};
 
-  return areas.filter((area) => area < STRAY_MARK_SHARE * largest).length;
+/** Convex hull (counter-clockwise) of pixels given by index, by the monotone chain method. */
+const convexHull = (pixels: number[], w: number) => {
+  const points = pixels.map((p) => [p % w, Math.floor(p / w)]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o: number[], a: number[], b: number[]) =>
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const half = (list: number[][]) => {
+    const chain: number[][] = [];
+
+    for (const point of list) {
+      while (chain.length >= 2 && cross(chain[chain.length - 2], chain[chain.length - 1], point) <= 0) {
+        chain.pop();
+      }
+
+      chain.push(point);
+    }
+
+    return chain.slice(0, -1);
+  };
+
+  return [...half(points), ...half([...points].reverse())];
+};
+
+const insideHull = (hull: number[][], x: number, y: number) =>
+  hull.every((a, i) => {
+    const b = hull[(i + 1) % hull.length];
+
+    return (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) >= 0;
+  });
+
+/** The paper's colour at every pixel (three channels a pixel), or null without paper. */
+const estimatePaper = (data: Uint8ClampedArray, width: number, height: number) => {
+  // A small copy, box-averaged.
+  const scale = Math.min(1, WORK_SIDE / Math.max(width, height));
+  const w = Math.max(1, Math.round(width * scale));
+  const h = Math.max(1, Math.round(height * scale));
+  const small = [new Float32Array(w * h), new Float32Array(w * h), new Float32Array(w * h)];
+  const count = new Float32Array(w * h);
+
+  for (let y = 0; y < height; y++) {
+    const sy = Math.floor((y * h) / height) * w;
+
+    for (let x = 0; x < width; x++) {
+      const p = sy + Math.floor((x * w) / width);
+
+      for (let c = 0; c < 3; c++) {
+        small[c][p] += data[(y * width + x) * 4 + c];
+      }
+
+      count[p]++;
+    }
+  }
+
+  for (const plane of small) {
+    for (let p = 0; p < w * h; p++) {
+      plane[p] /= count[p];
+    }
+  }
+
+  // The photo's paper colour: the median of its brightest fifth.
+  const lum = Float32Array.from({ length: w * h }, (_, p) => luminance(small[0][p], small[1][p], small[2][p]));
+  const bright = Array.from(lum.keys())
+    .sort((a, b) => lum[b] - lum[a])
+    .slice(0, Math.max(1, Math.floor((w * h) / 5)));
+  const reference = small.map((plane) => bright.map((p) => plane[p]).sort((a, b) => a - b)[bright.length >> 1]);
+  const referenceSum = reference[0] + reference[1] + reference[2];
+  const referenceLum = luminance(reference[0], reference[1], reference[2]);
+
+  // Paper pixels: about the paper's colour, not much darker than the paper
+  // (a shadow dims the paper but keeps its colour; ink changes it or is far
+  // darker), and no darker than the paper around them (thin strokes).
+  const localLum = coarseMedian(lum, w, h);
+  const looksLikePaper = new Float32Array(w * h);
+
+  for (let p = 0; p < w * h; p++) {
+    const sum = small[0][p] + small[1][p] + small[2][p];
+    const tint =
+      sum > 0
+        ? Math.abs(small[0][p] / sum - reference[0] / referenceSum) +
+          Math.abs(small[1][p] / sum - reference[1] / referenceSum)
+        : 1;
+
+    looksLikePaper[p] =
+      lum[p] >= PAPER_MIN_BRIGHTNESS * referenceLum && tint <= PAPER_MAX_TINT && lum[p] >= (1 - INK_START) * localLum[p]
+        ? 1
+        : 0;
+  }
+
+  // Dark grey or black ink has the paper's tint too. A shadow fades in softly
+  // or comes in from the edge of the photo, while ink has a sharp edge all
+  // round: a dark area with a sharp edge, away from the photo's edge, is ink.
+  const isPaper = Uint8Array.from(looksLikePaper);
+  const isDark = lum.map((v) => (v < DARK_SHARE * referenceLum ? 1 : 0)) as unknown as Uint8Array;
+  const lumAt = (x: number, y: number) => lum[Math.min(h - 1, Math.max(0, y)) * w + Math.min(w - 1, Math.max(0, x))];
+
+  for (const area of connectedAreas(isDark, w, h)) {
+    const steps: number[] = [];
+    let onPhotoEdge = 0;
+
+    for (const p of area) {
+      const x = p % w;
+      const y = (p - x) / w;
+
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) {
+        onPhotoEdge++;
+      }
+
+      for (const [dx, dy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ]) {
+        const q = (y + dy) * w + x + dx;
+
+        if (x + dx >= 0 && y + dy >= 0 && x + dx < w && y + dy < h && !isDark[q]) {
+          steps.push(lumAt(x + 2 * dx, y + 2 * dy) - lumAt(x - 2 * dx, y - 2 * dy));
+        }
+      }
+    }
+
+    const edge = steps.sort((m, n) => m - n)[steps.length >> 1] ?? 0;
+
+    if (edge >= SHARP_EDGE * referenceLum && onPhotoEdge < SHADOW_EDGE_SHARE * steps.length) {
+      for (const p of area) {
+        isPaper[p] = 0;
+      }
+    }
+  }
+
+  // Ruled lines can split the paper into strips, so the pieces are added up.
+  // Specks (smaller than PAPER_PIECE_SHARE) don't count, and they don't mark
+  // out the page below.
+  const paperPieces = connectedAreas(isPaper, w, h).filter((area) => area.length >= PAPER_PIECE_SHARE * w * h);
+
+  if (paperPieces.reduce((sum, area) => sum + area.length, 0) < MIN_PAPER_SHARE * w * h) {
+    return null;
+  }
+
+  // Paper everywhere, from paper pixels only, filled in under the ink.
+  const weight = Float32Array.from(isPaper);
+  const near = weightedBlur(small, weight, w, h, PAPER_BLUR_SIGMA);
+  const far = weightedBlur(small, weight, w, h, PAPER_FILL_SIGMA);
+  const paperSmall = small.map((_, c) =>
+    near.values[c].map((v, p) => {
+      const t = Math.min(1, near.weights[p] / 0.5);
+
+      return v * t + (far.weights[p] > 0 ? far.values[c][p] : reference[c]) * (1 - t);
+    }),
+  );
+
+  // Off the page (outside the outline of the largest piece of paper) there is
+  // no ink, only a desk or table: there the estimate follows the photo's own
+  // colour, so that area fades out with the paper.
+  const hull = convexHull(paperPieces.flat(), w);
+  const own = small.map((plane) => medianFilter(plane, w, h, MEDIAN_RADIUS));
+
+  for (let p = 0; p < w * h; p++) {
+    if (!isPaper[p] && !insideHull(hull, p % w, Math.floor(p / w))) {
+      for (let c = 0; c < 3; c++) {
+        paperSmall[c][p] = own[c][p];
+      }
+    }
+  }
+
+  const smooth = weightedBlur(paperSmall, new Float32Array(w * h).fill(1), w, h, 1).values;
+
+  // Back to full size, bilinearly.
+  const paper = new Float32Array(width * height * 3);
+
+  for (let y = 0; y < height; y++) {
+    const fy = Math.min(h - 1, Math.max(0, ((y + 0.5) * h) / height - 0.5));
+    const y0 = Math.floor(fy);
+    const y1 = Math.min(h - 1, y0 + 1);
+    const ty = fy - y0;
+
+    for (let x = 0; x < width; x++) {
+      const fx = Math.min(w - 1, Math.max(0, ((x + 0.5) * w) / width - 0.5));
+      const x0 = Math.floor(fx);
+      const x1 = Math.min(w - 1, x0 + 1);
+      const tx = fx - x0;
+
+      for (let c = 0; c < 3; c++) {
+        const s = smooth[c];
+        const top = s[y0 * w + x0] * (1 - tx) + s[y0 * w + x1] * tx;
+        const bottom = s[y1 * w + x0] * (1 - tx) + s[y1 * w + x1] * tx;
+
+        paper[(y * width + x) * 3 + c] = top * (1 - ty) + bottom * ty;
+      }
+    }
+  }
+
+  return paper;
 };
 
 export const cleanStampImage = (data: Uint8ClampedArray, width: number, height: number): StampImageCleanup => {
@@ -260,9 +418,13 @@ export const cleanStampImage = (data: Uint8ClampedArray, width: number, height: 
   }
 
   const paper = estimatePaper(data, width, height);
+
+  if (!paper) {
+    return unchanged;
+  }
+
   const out = new Uint8ClampedArray(data.length);
-  const alpha = new Uint8Array(width * height);
-  let solid = 0;
+  const solid = new Uint8Array(width * height);
 
   for (let p = 0; p < width * height; p++) {
     const i = p * 4;
@@ -273,34 +435,33 @@ export const cleanStampImage = (data: Uint8ClampedArray, width: number, height: 
     }
 
     const t = Math.min(1, Math.max(0, (darkness - INK_START) / (INK_FULL - INK_START)));
-    const a = t * t * (3 - 2 * t);
+    const alpha = t * t * (3 - 2 * t);
 
     for (let c = 0; c < 3; c++) {
       const original = data[i + c];
       const onWhite = Math.min(255, (original / Math.max(1, paper[p * 3 + c])) * 255);
-
-      // Solid ink keeps the darkness it has in the photo; its soft edges fade
-      // to how they would look on white paper.
-      const target = onWhite - a * Math.max(0, onWhite - original);
+      // Solid ink keeps its darkness from the photo; soft edges fade to white paper.
+      const target = onWhite - alpha * Math.max(0, onWhite - original);
       const deeper = 255 * (target / 255) ** INK_DEPTH;
 
       // The colour that gives exactly that over white at this opacity.
-      out[i + c] = a > 0 ? 255 - (255 - deeper) / a : 255;
+      out[i + c] = alpha > 0 ? 255 - (255 - deeper) / alpha : 255;
     }
 
-    alpha[p] = Math.round(a * 255);
-    out[i + 3] = alpha[p];
-
-    if (alpha[p] > 127) {
-      solid++;
-    }
+    out[i + 3] = Math.round(alpha * 255);
+    solid[p] = out[i + 3] > 127 ? 1 : 0;
   }
 
-  if (solid === 0) {
+  // Ink forms a few large marks; shadows and busy backgrounds leave many tiny ones.
+  const marks = connectedAreas(solid, width, height).map((area) => area.length);
+
+  if (marks.length === 0) {
     return unchanged;
   }
 
-  const strayMarkDensity = countStrayMarks(alpha, width, height) / ((width * height) / 1e6);
+  const largest = Math.max(...marks);
+  const stray = marks.filter((size) => size < STRAY_MARK_SHARE * largest).length;
+  const strayMarkDensity = stray / ((width * height) / 1e6);
 
   return {
     data: out,
