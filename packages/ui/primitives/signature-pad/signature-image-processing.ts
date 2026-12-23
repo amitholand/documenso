@@ -1,70 +1,141 @@
-import { findSignatureCropRect, SIGNATURE_ANALYSIS_MAX_SIDE } from '@documenso/lib/utils/signature-image-crop';
+import { cleanStampImage, findInkBounds } from '@documenso/lib/utils/signature-image-flatten';
 
 /**
- * Largest side, in pixels, of the cropped image that is kept. Enough for a
- * sharp stamp in any signature field.
+ * Largest side, in pixels, of a photo once loaded. Keeps every canvas well
+ * under Safari's 16.7 million pixel limit, and is plenty for a sharp stamp.
  */
-const SIGNATURE_OUTPUT_MAX_SIDE = 2048;
+const MAX_SIDE = 2048;
+
+export type StampCrop = { x: number; y: number; width: number; height: number };
+
+export type StampRotation = 0 | 90 | 180 | 270;
+
+export type PreparedStampImage = {
+  image: HTMLCanvasElement;
+  /** The cleaned result still carries background marks around the stamp. */
+  needsBetterCrop: boolean;
+};
+
+const createCanvas = (width: number, height: number) => {
+  const canvas = document.createElement('canvas');
+
+  canvas.width = Math.max(1, Math.round(width));
+  canvas.height = Math.max(1, Math.round(height));
+
+  return canvas;
+};
 
 /**
- * Crops an uploaded stamp or signature photo to the stamp, so empty paper
- * around it doesn't make it tiny once it is placed in a field.
+ * Draws an uploaded photo, upright (browsers apply the photo's rotation
+ * data when drawing), at no more than MAX_SIDE pixels on its longer side.
+ */
+export const loadStampPhoto = (image: HTMLImageElement) => {
+  const scale = Math.min(1, MAX_SIDE / Math.max(image.naturalWidth, image.naturalHeight));
+  const canvas = createCanvas(image.naturalWidth * scale, image.naturalHeight * scale);
+  const ctx = canvas.getContext('2d');
+
+  if (!ctx) {
+    throw new Error('Canvas is not available');
+  }
+
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+  return canvas;
+};
+
+/** Turns the photo by a quarter, half or three quarters of a turn. */
+export const rotateStampPhoto = (photo: HTMLCanvasElement, rotation: StampRotation) => {
+  if (rotation === 0) {
+    return photo;
+  }
+
+  const sideways = rotation === 90 || rotation === 270;
+  const canvas = createCanvas(sideways ? photo.height : photo.width, sideways ? photo.width : photo.height);
+  const ctx = canvas.getContext('2d');
+
+  if (!ctx) {
+    throw new Error('Canvas is not available');
+  }
+
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((rotation * Math.PI) / 180);
+  ctx.drawImage(photo, -photo.width / 2, -photo.height / 2);
+
+  return canvas;
+};
+
+const cut = (source: HTMLCanvasElement, area: StampCrop) => {
+  const canvas = createCanvas(area.width, area.height);
+  const ctx = canvas.getContext('2d');
+
+  if (!ctx) {
+    throw new Error('Canvas is not available');
+  }
+
+  ctx.drawImage(source, area.x, area.y, area.width, area.height, 0, 0, canvas.width, canvas.height);
+
+  return canvas;
+};
+
+/**
+ * Prepares the part of the photo the signer marked: turns the paper pure
+ * white and trims the empty margin around the ink.
  *
- * The image's pixels are never changed: colours, faint lines and the paper
- * are kept as photographed. When the stamp can't be found with confidence,
- * the image is returned as it is.
+ * If anything fails, the marked part of the photo is used as it is, so the
+ * signer can always go on.
  */
-export const prepareUploadedSignatureImage = (image: HTMLImageElement): HTMLImageElement | HTMLCanvasElement => {
+export const prepareStampImage = (photo: HTMLCanvasElement, crop: StampCrop | null): PreparedStampImage => {
+  const marked = crop ? cut(photo, crop) : photo;
+
   try {
-    const analysisScale = Math.min(1, SIGNATURE_ANALYSIS_MAX_SIDE / Math.max(image.width, image.height));
+    const ctx = marked.getContext('2d', { willReadFrequently: true });
 
-    const analysis = document.createElement('canvas');
-    analysis.width = Math.max(1, Math.round(image.width * analysisScale));
-    analysis.height = Math.max(1, Math.round(image.height * analysisScale));
-
-    const analysisCtx = analysis.getContext('2d', { willReadFrequently: true });
-
-    if (!analysisCtx) {
-      return image;
+    if (!ctx) {
+      return { image: marked, needsBetterCrop: false };
     }
 
-    analysisCtx.drawImage(image, 0, 0, analysis.width, analysis.height);
+    const pixels = ctx.getImageData(0, 0, marked.width, marked.height);
+    const result = cleanStampImage(pixels.data, marked.width, marked.height);
 
-    const { data } = analysisCtx.getImageData(0, 0, analysis.width, analysis.height);
-
-    const rect = findSignatureCropRect(data, analysis.width, analysis.height);
-
-    if (!rect) {
-      return image;
+    if (!result.changed) {
+      return { image: marked, needsBetterCrop: false };
     }
 
-    // Map the crop back to the original image and cut it at full resolution.
-    const sourceX = Math.max(0, Math.floor(rect.x / analysisScale));
-    const sourceY = Math.max(0, Math.floor(rect.y / analysisScale));
-    const sourceWidth = Math.min(image.width - sourceX, Math.ceil(rect.width / analysisScale));
-    const sourceHeight = Math.min(image.height - sourceY, Math.ceil(rect.height / analysisScale));
+    const ink = createCanvas(marked.width, marked.height);
+    const inkCtx = ink.getContext('2d');
 
-    const outputScale = Math.min(1, SIGNATURE_OUTPUT_MAX_SIDE / Math.max(sourceWidth, sourceHeight));
-
-    const cropped = document.createElement('canvas');
-    cropped.width = Math.max(1, Math.round(sourceWidth * outputScale));
-    cropped.height = Math.max(1, Math.round(sourceHeight * outputScale));
-
-    const croppedCtx = cropped.getContext('2d');
-
-    if (!croppedCtx) {
-      return image;
+    if (!inkCtx) {
+      return { image: marked, needsBetterCrop: false };
     }
 
-    croppedCtx.imageSmoothingEnabled = true;
-    croppedCtx.imageSmoothingQuality = 'high';
-    croppedCtx.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, cropped.width, cropped.height);
+    inkCtx.putImageData(new ImageData(result.data, marked.width, marked.height), 0, 0);
 
-    return cropped;
+    const bounds = findInkBounds(result.data, marked.width, marked.height) ?? {
+      x: 0,
+      y: 0,
+      width: marked.width,
+      height: marked.height,
+    };
+
+    // The ink goes on pure white rather than staying see-through. White
+    // prints as the paper itself, and an opaque image keeps its real colours
+    // in dark mode, where see-through drawn signatures are inverted.
+    const cleaned = createCanvas(bounds.width, bounds.height);
+    const cleanedCtx = cleaned.getContext('2d');
+
+    if (!cleanedCtx) {
+      return { image: marked, needsBetterCrop: false };
+    }
+
+    cleanedCtx.fillStyle = '#ffffff';
+    cleanedCtx.fillRect(0, 0, cleaned.width, cleaned.height);
+    cleanedCtx.drawImage(ink, bounds.x, bounds.y, bounds.width, bounds.height, 0, 0, bounds.width, bounds.height);
+
+    return { image: cleaned, needsBetterCrop: result.needsBetterPhoto };
   } catch (err) {
-    // Never block an upload because of the crop: fall back to the image as it is.
     console.error(err);
 
-    return image;
+    return { image: marked, needsBetterCrop: false };
   }
 };

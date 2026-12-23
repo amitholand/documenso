@@ -3814,6 +3814,7 @@ msgstr "컨텍스트"
 #: apps/remix/app/routes/_unauthenticated+/verify-email.$token.tsx
 #: apps/remix/app/routes/embed+/auth+/popup.tsx
 #: packages/ui/primitives/document-flow/document-flow-root.tsx
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
 msgid "Continue"
 msgstr "계속"
 
@@ -5711,6 +5712,10 @@ msgstr "드래그 앤 드롭 또는 클릭하여 업로드"
 #: apps/remix/app/components/general/envelope/envelope-drop-zone-wrapper.tsx
 msgid "Drag and drop your document here"
 msgstr "문서를 이곳에 드래그해서 놓아 주세요."
+
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
+msgid "Drag the frame around the stamp. If everything looks good, tap Continue."
+msgstr ""
 
 #: apps/remix/app/components/forms/editor/editor-field-signature-form.tsx
 #: packages/lib/constants/document.ts
@@ -8614,6 +8619,19 @@ msgstr "열람 완료로 표시"
 msgid "Mark as Viewed"
 msgstr "열람 처리"
 
+#: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
+msgid "Mark just the stamp"
+msgstr ""
+
+#: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
+#: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
+msgid "Mark the stamp"
+msgstr ""
+
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
+msgid "Mark your stamp"
+msgstr ""
+
 #: packages/lib/constants/admin-rules-translations.ts
 msgid "Marks the user's account for manual review by an administrator."
 msgstr ""
@@ -11511,6 +11529,10 @@ msgstr "역할"
 msgid "Roles"
 msgstr "역할"
 
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
+msgid "Rotate"
+msgstr ""
+
 #. placeholder {0}: rowError.row
 #. placeholder {1}: rowError.column
 #: apps/remix/app/components/dialogs/template-bulk-send-dialog.tsx
@@ -12766,6 +12788,10 @@ msgstr ""
 
 #: apps/remix/app/utils/toast-error-messages.ts
 msgid "Some fields were not saved"
+msgstr ""
+
+#: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
+msgid "Some of the photo is left around the stamp, and it may print as a grey smudge. If there is a shadow, a new photo on white paper, in good light, comes out cleaner."
 msgstr ""
 
 #: apps/remix/app/components/general/app-command-menu.tsx
@@ -15712,6 +15738,10 @@ msgstr ""
 msgid "Use API tokens to authenticate with the Documenso API."
 msgstr ""
 
+#: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
+msgid "Use as it is"
+msgstr ""
+
 #: apps/remix/app/components/forms/2fa/disable-authenticator-app-dialog.tsx
 #: apps/remix/app/components/forms/2fa/two-factor-code-dialog.tsx
 #: apps/remix/app/components/forms/signin.tsx
@@ -16154,6 +16184,10 @@ msgstr "나만의 공개 프로필을 원하시나요?"
 #: apps/remix/app/components/dialogs/email-transport-delete-dialog.tsx
 msgid "Warning, this email transport is currently being used by:"
 msgstr "경고: 이 이메일 전송 방식은 현재 다음에서 사용 중입니다."
+
+#: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
+msgid "Warning:"
+msgstr ""
 
 #: apps/remix/app/components/general/envelope-editor/recipient-step-list.tsx
 #: packages/ui/primitives/document-flow/add-signers.tsx

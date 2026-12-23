@@ -3809,6 +3809,7 @@ msgstr "Contexto"
 #: apps/remix/app/routes/_unauthenticated+/verify-email.$token.tsx
 #: apps/remix/app/routes/embed+/auth+/popup.tsx
 #: packages/ui/primitives/document-flow/document-flow-root.tsx
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
 msgid "Continue"
 msgstr "Continuar"
 
@@ -5705,6 +5706,10 @@ msgstr "Arraste e solte ou clique para carregar"
 
 #: apps/remix/app/components/general/envelope/envelope-drop-zone-wrapper.tsx
 msgid "Drag and drop your document here"
+msgstr ""
+
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
+msgid "Drag the frame around the stamp. If everything looks good, tap Continue."
 msgstr ""
 
 #: apps/remix/app/components/forms/editor/editor-field-signature-form.tsx
@@ -8609,6 +8614,19 @@ msgstr "Marcar como visualizado"
 msgid "Mark as Viewed"
 msgstr "Marcar como Visualizado"
 
+#: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
+msgid "Mark just the stamp"
+msgstr ""
+
+#: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
+#: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
+msgid "Mark the stamp"
+msgstr ""
+
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
+msgid "Mark your stamp"
+msgstr ""
+
 #: packages/lib/constants/admin-rules-translations.ts
 msgid "Marks the user's account for manual review by an administrator."
 msgstr ""
@@ -11506,6 +11524,10 @@ msgstr "Função"
 msgid "Roles"
 msgstr "Funções"
 
+#: packages/ui/primitives/signature-pad/signature-pad-crop-dialog.tsx
+msgid "Rotate"
+msgstr ""
+
 #. placeholder {0}: rowError.row
 #. placeholder {1}: rowError.column
 #: apps/remix/app/components/dialogs/template-bulk-send-dialog.tsx
@@ -12761,6 +12783,10 @@ msgstr ""
 
 #: apps/remix/app/utils/toast-error-messages.ts
 msgid "Some fields were not saved"
+msgstr ""
+
+#: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
+msgid "Some of the photo is left around the stamp, and it may print as a grey smudge. If there is a shadow, a new photo on white paper, in good light, comes out cleaner."
 msgstr ""
 
 #: apps/remix/app/components/general/app-command-menu.tsx
@@ -15707,6 +15733,10 @@ msgstr ""
 msgid "Use API tokens to authenticate with the Documenso API."
 msgstr ""
 
+#: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
+msgid "Use as it is"
+msgstr ""
+
 #: apps/remix/app/components/forms/2fa/disable-authenticator-app-dialog.tsx
 #: apps/remix/app/components/forms/2fa/two-factor-code-dialog.tsx
 #: apps/remix/app/components/forms/signin.tsx
@@ -16148,6 +16178,10 @@ msgstr "Quer seu próprio perfil público?"
 
 #: apps/remix/app/components/dialogs/email-transport-delete-dialog.tsx
 msgid "Warning, this email transport is currently being used by:"
+msgstr ""
+
+#: packages/ui/primitives/signature-pad/signature-pad-upload.tsx
+msgid "Warning:"
 msgstr ""
 
 #: apps/remix/app/components/general/envelope-editor/recipient-step-list.tsx

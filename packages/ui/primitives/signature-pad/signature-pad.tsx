@@ -181,12 +181,7 @@ export const SignaturePad = ({
         <SignaturePadType value={typedSignature} defaultValue={fullName} onChange={onTypedSignatureChange} />
       </TabsContent>
 
-      <TabsContent
-        value="image"
-        className={cn('relative aspect-signature-pad rounded-md border border-border bg-muted/25', {
-          'bg-background': imageSignature,
-        })}
-      >
+      <TabsContent value="image">
         <SignaturePadUpload value={imageSignature} onChange={onImageSignatureChange} />
       </TabsContent>
     </Tabs>
