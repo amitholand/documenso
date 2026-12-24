@@ -38,6 +38,12 @@ const SignatureUploadErrorCode = {
 } as const;
 
 const MAX_FILE_SIZE_MB = 20;
+/**
+ * A small file can still hold a huge picture (a "decompression bomb") that
+ * would exhaust the browser's memory once drawn. The largest phone photos
+ * are about 200 megapixels.
+ */
+const MAX_MEGAPIXELS = 250;
 
 const loadImage = (file: File): Promise<HTMLImageElement> => {
   return new Promise((resolve, reject) => {
@@ -61,6 +67,11 @@ const loadImage = (file: File): Promise<HTMLImageElement> => {
       // NaN geometry and silently export a blank signature.
       if (img.width === 0 || img.height === 0) {
         reject(new AppError(SignatureUploadErrorCode.InvalidImageDimensions));
+        return;
+      }
+
+      if (img.naturalWidth * img.naturalHeight > MAX_MEGAPIXELS * 1e6) {
+        reject(new AppError(SignatureUploadErrorCode.FileTooLarge));
         return;
       }
 

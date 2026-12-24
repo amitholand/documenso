@@ -65,15 +65,17 @@ describe('findStamp', () => {
     const { frame, sure } = findStamp(data, 1000, 750);
 
     expect(sure).toBe(true);
-    expect(frame).not.toBeNull();
-
     // Around the whole ring, and inside the sheet.
-    expect(frame!.x).toBeLessThanOrEqual(500 - 94);
-    expect(frame!.y).toBeLessThanOrEqual(380 - 94);
-    expect(frame!.x + frame!.width).toBeGreaterThanOrEqual(500 + 94);
-    expect(frame!.y + frame!.height).toBeGreaterThanOrEqual(380 + 94);
-    expect(frame!.x).toBeGreaterThanOrEqual(300);
-    expect(frame!.x + frame!.width).toBeLessThanOrEqual(700);
+    expect(frame).toMatchObject({
+      x: expect.toSatisfy((x: number) => x >= 300 && x <= 500 - 94),
+      y: expect.toSatisfy((y: number) => y <= 380 - 94),
+    });
+
+    const { x = 0, y = 0, width = 0, height = 0 } = frame ?? {};
+
+    expect(x + width).toBeGreaterThanOrEqual(500 + 94);
+    expect(x + width).toBeLessThanOrEqual(700);
+    expect(y + height).toBeGreaterThanOrEqual(380 + 94);
   });
 
   it('is unsure when the stamp runs off the sheet', () => {

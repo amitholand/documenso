@@ -6,20 +6,22 @@
  * the one holding the most ink is taken. The frame is the ink with a margin.
  * Long thin marks that run across most of the sheet (ruled lines) are not ink.
  *
- * The answer says whether it is sure. It is unsure (and the signer should
- * check the frame) when no sheet holds ink, when two sheets hold about as
- * much, or when the ink reaches the sheet's or the photo's edge, where part of
- * it may be missing.
+ * The answer says whether it is sure. It is sure only when the ink stays clear
+ * of the photo's edge and cleaning a wider area around the frame shows no ink
+ * outside it; otherwise the signer checks the frame.
  */
+import { cleanStampImage, findInkBounds } from './signature-image-flatten';
 import {
-  cleanStampImage,
+  boxMean,
+  boxOf,
   connectedAreas,
   convexHull,
-  findInkBounds,
+  downscale,
   hullDepth,
   insideHull,
+  luminance,
   weightedBlur,
-} from './signature-image-flatten';
+} from './signature-image-ops';
 
 /** The photo is searched on a copy with this many pixels on its longer side. */
 const WORK_SIDE = 512;
@@ -43,8 +45,6 @@ const LINE_LENGTH = 0.5;
 /** The frame's margin around the ink: a share of the ink's size, plus pixels of the copy. */
 const MARGIN_SHARE = 0.08;
 const MARGIN_PIXELS = 3;
-/** The second sheet must hold less than this share of the first one's ink. */
-const RUNNER_UP_SHARE = 0.3;
 /** The last check cleans the frame grown by this share of its size, on a copy this big. */
 const AROUND_SHARE = 0.5;
 const AROUND_SIDE = 600;
@@ -60,49 +60,6 @@ export type StampSearch = {
   frame: StampFrame | null;
   /** True when the frame can be used without the signer checking it. */
   sure: boolean;
-};
-
-/** The box around pixels given by index. */
-const boxOf = (pixels: number[], w: number) => {
-  const box = { x0: w, y0: Infinity, x1: -1, y1: -1 };
-
-  for (const p of pixels) {
-    const x = p % w;
-    const y = (p - x) / w;
-
-    box.x0 = Math.min(box.x0, x);
-    box.y0 = Math.min(box.y0, y);
-    box.x1 = Math.max(box.x1, x);
-    box.y1 = Math.max(box.y1, y);
-  }
-
-  return box;
-};
-
-const luminance = (r: number, g: number, b: number) => 0.299 * r + 0.587 * g + 0.114 * b;
-
-/** Mean of each pixel's (2r+1)² window, with the window clipped at the borders. */
-const boxMean = (plane: Float32Array, w: number, h: number, r: number) => {
-  const sums = new Float64Array((w + 1) * (h + 1));
-
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      sums[(y + 1) * (w + 1) + x + 1] =
-        plane[y * w + x] + sums[y * (w + 1) + x + 1] + sums[(y + 1) * (w + 1) + x] - sums[y * (w + 1) + x];
-    }
-  }
-
-  return plane.map((_, p) => {
-    const x = p % w;
-    const y = (p - x) / w;
-    const x0 = Math.max(0, x - r);
-    const y0 = Math.max(0, y - r);
-    const x1 = Math.min(w, x + r + 1);
-    const y1 = Math.min(h, y + r + 1);
-    const sum = sums[y1 * (w + 1) + x1] - sums[y0 * (w + 1) + x1] - sums[y1 * (w + 1) + x0] + sums[y0 * (w + 1) + x0];
-
-    return sum / ((x1 - x0) * (y1 - y0));
-  });
 };
 
 /**
@@ -164,24 +121,7 @@ export const findStamp = (data: Uint8ClampedArray, width: number, height: number
   }
 
   // A small copy, box-averaged, then lightly smoothed.
-  const raw = [new Float32Array(w * h), new Float32Array(w * h), new Float32Array(w * h)];
-  const count = new Float32Array(w * h);
-
-  for (let y = 0; y < height; y++) {
-    const sy = Math.floor((y * h) / height) * w;
-
-    for (let x = 0; x < width; x++) {
-      const p = sy + Math.floor((x * w) / width);
-
-      for (let c = 0; c < 3; c++) {
-        raw[c][p] += data[(y * width + x) * 4 + c];
-      }
-
-      count[p]++;
-    }
-  }
-
-  const small = raw.map((plane) => plane.map((v, p) => v / count[p]));
+  const small = downscale(data, width, height, w, h);
   const soft = small.map((plane) => boxMean(plane, w, h, 1));
 
   // Smooth pixels: little texture around them.
@@ -256,8 +196,15 @@ export const findStamp = (data: Uint8ClampedArray, width: number, height: number
 
       return { sheet, colour };
     });
+  // Union-find over the pieces.
   const group = pieces.map((_, i) => i);
-  const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i])));
+  const root = (i: number): number => {
+    if (group[i] !== i) {
+      group[i] = root(group[i]);
+    }
+
+    return group[i];
+  };
 
   for (let i = 0; i < pieces.length; i++) {
     for (let j = i + 1; j < pieces.length; j++) {
@@ -273,7 +220,9 @@ export const findStamp = (data: Uint8ClampedArray, width: number, height: number
 
   const merged = new Map<number, number[]>();
 
-  pieces.forEach((piece, i) => merged.set(root(i), (merged.get(root(i)) ?? []).concat(piece.sheet)));
+  pieces.forEach((piece, i) => {
+    merged.set(root(i), (merged.get(root(i)) ?? []).concat(piece.sheet));
+  });
 
   // For each sheet: the ink it encloses, and any dark mark that reaches its
   // edge from inside (part of that mark may lie beyond the sheet).
@@ -341,7 +290,7 @@ export const findStamp = (data: Uint8ClampedArray, width: number, height: number
     return none;
   }
 
-  const [best, runnerUp] = found;
+  const [best] = found;
   const ink = boxOf(best.ink, w);
   const pad = MARGIN_PIXELS + MARGIN_SHARE * Math.max(ink.x1 - ink.x0, ink.y1 - ink.y0);
   const x0 = Math.max(0, Math.floor((ink.x0 - pad) / scale));
@@ -349,16 +298,15 @@ export const findStamp = (data: Uint8ClampedArray, width: number, height: number
   const x1 = Math.min(width, Math.ceil((ink.x1 + 1 + pad) / scale));
   const y1 = Math.min(height, Math.ceil((ink.y1 + 1 + pad) / scale));
 
-  // Nothing dark may reach the sheet's edge from inside, the ink must stay
-  // clear of the photo's edge, and no other sheet may hold as much ink.
+  // Sure when the ink stays clear of the photo's edge (beyond it, part may be
+  // missing) and the cleaning itself finds no ink around the frame: that one
+  // check covers ink reaching past the sheet, a second stamp nearby and
+  // marks left by a busy background.
   const clear = 2;
-  const awayFromEdges =
-    best.reaching < MIN_INK && ink.x0 > clear && ink.y0 > clear && w - 1 - ink.x1 > clear && h - 1 - ink.y1 > clear;
-  const alone = !runnerUp || runnerUp.ink.length < RUNNER_UP_SHARE * best.ink.length;
-
+  const awayFromPhotoEdge = ink.x0 > clear && ink.y0 > clear && w - 1 - ink.x1 > clear && h - 1 - ink.y1 > clear;
   const frame = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
 
-  if (awayFromEdges && alone && noInkAround(data, width, height, frame)) {
+  if (awayFromPhotoEdge && noInkAround(data, width, height, frame)) {
     return { frame, sure: true };
   }
 
