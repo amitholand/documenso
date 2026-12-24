@@ -384,6 +384,27 @@ describe('findInkBounds', () => {
     expect(box).toEqual({ x: 37, y: 27, width: 36, height: 26 });
   });
 
+  it('leaves out specks far from the ink, but keeps a line of small letters next to it', () => {
+    const data = new Uint8ClampedArray(400 * 400 * 4);
+    const mark = (x0: number, y0: number, size: number) => {
+      for (let y = y0; y < y0 + size; y++) {
+        for (let x = x0; x < x0 + size; x++) {
+          data[(y * 400 + x) * 4 + 3] = 255;
+        }
+      }
+    };
+
+    // A solid block, a line of small letters under it, and two specks of noise far away.
+    mark(100, 50, 120);
+    for (const x of [100, 112, 124, 136, 148]) {
+      mark(x, 178, 8);
+    }
+    mark(380, 380, 2);
+    mark(10, 390, 2);
+
+    expect(findInkBounds(data, 400, 400, 0)).toEqual({ x: 100, y: 50, width: 120, height: 136 });
+  });
+
   it('ignores marks too faint to print, and returns null when nothing shows', () => {
     const data = new Uint8ClampedArray(20 * 20 * 4);
 

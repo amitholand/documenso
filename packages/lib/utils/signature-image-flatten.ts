@@ -19,6 +19,7 @@
 
 import {
   boxMean,
+  boxOf,
   connectedAreas,
   convexHull,
   downscale,
@@ -91,6 +92,8 @@ const INK_DEPTH = 1.3;
 const MAX_STRAY_MARKS_PER_MEGAPIXEL = 300;
 /** A mark smaller than this share of the largest one counts as tiny. */
 const STRAY_MARK_SHARE = 0.02;
+/** A tiny mark this close to the ink (share of the ink's size) belongs to it, like a full stop. */
+const NEAR_MARK_SHARE = 0.1;
 
 const MIN_SIDE = 16;
 /** Opacity below which a pixel is too faint to show in print. */
@@ -530,32 +533,54 @@ export const cleanStampImage = (data: Uint8ClampedArray, width: number, height: 
 
 /**
  * The box around the visible ink, with a margin, or null when there is none.
- * Trimming only removes (nearly) transparent pixels, so it can't cut ink.
+ * Trimming to it removes only (nearly) transparent pixels and specks of
+ * noise away from the ink.
  */
 export const findInkBounds = (data: Uint8ClampedArray, width: number, height: number, margin = 0.04) => {
-  let x0 = width;
-  let y0 = height;
-  let x1 = -1;
-  let y1 = -1;
+  const visible = new Uint8Array(width * height);
 
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      if (data[(y * width + x) * 4 + 3] > VISIBLE_ALPHA) {
-        x0 = Math.min(x0, x);
-        y0 = Math.min(y0, y);
-        x1 = Math.max(x1, x);
-        y1 = Math.max(y1, y);
-      }
-    }
+  for (let p = 0; p < width * height; p++) {
+    visible[p] = data[p * 4 + 3] > VISIBLE_ALPHA ? 1 : 0;
   }
 
-  if (x1 < 0) {
+  const marks = connectedAreas(visible, width, height);
+
+  if (marks.length === 0) {
     return null;
   }
 
-  const pad = Math.round(margin * Math.max(x1 - x0, y1 - y0));
-  const x = Math.max(0, x0 - pad);
-  const y = Math.max(0, y0 - pad);
+  // The ink is the marks that aren't tiny next to the largest one (as for the
+  // stray-mark count), and any marks close to the ink found so far, added
+  // until none is left close by (a line of small letters joins one by one).
+  // Specks of noise further away don't widen the box.
+  const largest = Math.max(...marks.map((mark) => mark.length));
+  const boxes = marks.map((mark) => boxOf(mark, width));
+  const isInk = marks.map((mark) => mark.length >= STRAY_MARK_SHARE * largest);
+  const box = boxOf(marks.filter((_, i) => isInk[i]).flat(), width);
+  let grew = true;
 
-  return { x, y, width: Math.min(width, x1 + pad + 1) - x, height: Math.min(height, y1 + pad + 1) - y };
+  while (grew) {
+    grew = false;
+
+    const reach = NEAR_MARK_SHARE * Math.max(box.x1 - box.x0, box.y1 - box.y0);
+
+    boxes.forEach((m, i) => {
+      const near = m.x1 >= box.x0 - reach && m.x0 <= box.x1 + reach && m.y1 >= box.y0 - reach && m.y0 <= box.y1 + reach;
+
+      if (!isInk[i] && near) {
+        isInk[i] = true;
+        grew = true;
+        box.x0 = Math.min(box.x0, m.x0);
+        box.y0 = Math.min(box.y0, m.y0);
+        box.x1 = Math.max(box.x1, m.x1);
+        box.y1 = Math.max(box.y1, m.y1);
+      }
+    });
+  }
+
+  const pad = Math.round(margin * Math.max(box.x1 - box.x0, box.y1 - box.y0));
+  const x = Math.max(0, box.x0 - pad);
+  const y = Math.max(0, box.y0 - pad);
+
+  return { x, y, width: Math.min(width, box.x1 + pad + 1) - x, height: Math.min(height, box.y1 + pad + 1) - y };
 };
